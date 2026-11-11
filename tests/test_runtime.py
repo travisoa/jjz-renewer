@@ -328,6 +328,7 @@ class RuntimeTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    @patch("sys.platform", "darwin")  # these read the launchd plist; tests/test_systemd.py covers Linux
     def test_init_offline_plan_and_pinned_outside_schedule(self):
         previous_umask = os.umask(0o077)
         self.addCleanup(os.umask, previous_umask)
@@ -374,6 +375,7 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("--submit", data["ProgramArguments"])
             self.assertNotIn("SYNTHETIC_AUTHORIZATION", schedule.read_text())
 
+    @patch("sys.platform", "darwin")  # these read the launchd plist; tests/test_systemd.py covers Linux
     def test_weekly_schedule_reruns_the_same_job_as_a_check(self):
         previous_umask = os.umask(0o077)
         self.addCleanup(os.umask, previous_umask)
@@ -405,6 +407,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue())["action"], "error")
             self.assertFalse((root / "data/car3").exists())
 
+    @patch("sys.platform", "darwin")  # these read the launchd plist; tests/test_systemd.py covers Linux
     def test_schedule_rejects_invalid_times_and_existing_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

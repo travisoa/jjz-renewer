@@ -301,6 +301,7 @@ class OnDemandVehicleTests(VehicleCliCase):
         self.assertEqual(result["action"], "error")
         self.assertEqual(self.names(), ["config.toml", "secrets"])
 
+    @patch("sys.platform", "darwin")  # these read the launchd plist; tests/test_systemd.py covers Linux
     def test_scheduled_job_marks_its_runs_as_scheduled(self):
         code, result = self.cli("schedule")
         self.assertEqual(code, 0)
@@ -353,7 +354,7 @@ class LoginAddsConfigsTests(VehicleCliCase):
         with patch("jjz.cli.LoginGateway", return_value=gateway), \
                 patch("sys.stdin.isatty", return_value=True), \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=["13800000000", "ABCD", "123456"]), \
+                patch("jjz.cli.masked_input", side_effect=["13800000000", "ABCD", "123456"]), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=verifier), \
                 patch("jjz.cli.webbrowser.open", return_value=True), \

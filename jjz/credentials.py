@@ -1,26 +1,25 @@
 """Verify a phone-login business credential and save it atomically.
 
-The new credential is checked against the configured vehicle while it is
-still in memory. The existing authorization file is never read or copied.
+The new credential is checked against the configured vehicle, or for a first setup
+against the account's vehicle list, while it is still in memory. The existing
+authorization file is never read or copied.
 """
 
-import os
-from pathlib import Path
 import re
-import tempfile
 from urllib.parse import unquote, urlsplit
 
 from .api import ApiClient, ApiError, BUSINESS_LOGIN_PATHS, SERVICE_ORIGINS, authorization_value
 from .auth import AuthError
-from .config import ConfigError
-from .domain import normalize
+from .config import PLACEHOLDER_PLATE, ConfigError
+from .domain import account_vehicles, normalize
+from .storage import replace_file
 
 
-def validate_phone_login_settings(settings):
+def validate_phone_login_settings(settings, *, require_plate=True):
     settings.validate_service()
     if settings.base_url not in SERVICE_ORIGINS:
         raise ConfigError("手机号登录只支持已核对的官方进京证服务源。")
-    if settings.plate == "冀A00000":
+    if require_plate and settings.plate == PLACEHOLDER_PLATE:
         raise ConfigError("请先在配置中填写本人的真实车牌。")
 
 
@@ -63,18 +62,15 @@ def verify_phone_authorization(settings, authorization, client_factory=None):
     return response
 
 
+def verify_account_authorization(settings, authorization, client_factory=None):
+    """Return the state response once its vehicle list reads cleanly; setup picks the vehicle later."""
+    validate_phone_login_settings(settings, require_plate=False)
+    client = (client_factory or ApiClient)(settings, authorization=authorization)
+    response = client.state()
+    account_vehicles(response)
+    return response
+
+
 def save_authorization(settings, authorization):
     """Atomically replace the credential with a 0600 file; called only by auth-set."""
-    authorization_value(authorization)
-    settings.auth_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, name = tempfile.mkstemp(prefix=".authorization-", dir=settings.auth_file.parent)
-    candidate = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as target:
-            os.fchmod(target.fileno(), 0o600)
-            target.write(authorization)
-            target.flush()
-            os.fsync(target.fileno())
-        os.replace(candidate, settings.auth_file)
-    finally:
-        candidate.unlink(missing_ok=True)
+    replace_file(settings.auth_file, authorization_value(authorization).encode("utf-8"))

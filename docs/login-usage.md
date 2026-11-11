@@ -19,12 +19,12 @@ python3 -m jjz auth-set --login --method sms
 python3 -m jjz auth-set --login --method password
 ```
 
-需要供续办使用时，选择一条 `auth-set --login` 命令即可。只希望验证登录时，选择 `login` 命令。使用本项目即视为同意官方登录协议，程序不再询问 `yes`。手机号和密码写在私有文件 `secrets/login.toml` 中，只有 `login`、`auth-set --login` 和凭证失效时的自动重新登录会读取它，其余时候 `status`、`run` 和定时任务都不加载；没有该文件或两项留空时，在终端隐藏输入。图形验证码由 OCR 在进程内识别并填入，识别失败或连续三次未通过时再由本人输入。短信验证码仍由本人输入。这些值都不通过命令参数传入。
+需要供续办使用时，选择一条 `auth-set --login` 命令即可。只希望验证登录时，选择 `login` 命令。使用本项目即视为同意官方登录协议，程序不再询问 `yes`。手机号和密码写在私有文件 `secrets/login.toml` 中，只有 `login`、`auth-set --login` 和凭证失效时的自动重新登录会读取它，其余时候 `status`、`run` 和定时任务都不加载；没有该文件或两项留空时，在终端输入，输入内容显示为 `*`。图形验证码由 OCR 在进程内识别并填入，识别失败或连续三次未通过时再由本人输入。短信验证码仍由本人输入。这些值都不通过命令参数传入。
 
 操作流程：
 
 1. 程序检查官方统一认证入口、新版 SSP 回调和进京证业务页的 HTTPS 状态。
-2. 程序显示官方登录协议地址，按已阅读并同意直接继续。`secrets/login.toml` 已填写 `phone` 和 `password` 时密码登录自动使用这两项；未配置时在终端隐藏输入手机号和密码。
+2. 程序显示官方登录协议地址，按已阅读并同意直接继续。`secrets/login.toml` 已填写 `phone` 和 `password` 时密码登录自动使用这两项；未配置时在终端输入手机号和密码，输入内容显示为 `*`。
 3. 程序获取图形验证码后，优先用已安装的 `ddddocr` 识别，没有该库时再尝试 `tesseract`。得到 4 到 6 位字母或数字就直接填入。未识别、或官方连续三次拒绝时，才打开图片并由本人输入。短信方式在图形验证码通过后只发送一次登录短信，再由本人输入收到的验证码。
 4. 程序沿官方实际返回的回调处理业务票据，取得业务 `Authorization` 后，只读查询配置中的目标车辆。
 5. 核对成功输出 `action: business_login_verified`、`business_auth_verified: true`。`login` 的 `credential_saved` 为 `false`；`auth-set --login` 在核验成功后直接以 600 权限原子保存，`credential_saved` 为 `true`；随后为账号下还没有配置的车生成配置，新文件名列在 `configs_created`，见 [README 多辆车](../README.md#多辆车)。自动重新登录不生成配置。
@@ -68,7 +68,7 @@ python3 -m jjz auth-set
 python3 -m jjz status
 ```
 
-`auth-set` 隐藏输入凭证并以 600 权限原子保存。凭证只留在本人设备上，不发到聊天、代码仓库或其他人。
+`auth-set` 输入凭证时显示为 `*`，并以 600 权限原子保存。凭证只留在本人设备上，不发到聊天、代码仓库或其他人。
 
 ## 验证范围与故障处理
 

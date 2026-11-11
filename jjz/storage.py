@@ -1,4 +1,7 @@
-"""Private local submission journal. It stores no authorization or driver identity."""
+"""Private local files: the submission journal, run locks and atomic writes.
+
+The journal stores no authorization or driver identity.
+"""
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -7,6 +10,7 @@ from pathlib import Path
 import fcntl
 import os
 import sqlite3
+import tempfile
 import time
 
 
@@ -15,6 +19,21 @@ class BusyError(RuntimeError):
 
 
 CREDENTIAL_WAIT_SECONDS = 120
+
+
+def replace_file(path: Path, data: bytes):
+    """Atomically replace a private file with a 0600 one."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(prefix="." + path.name + "-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as target:
+            target.write(data)
+            target.flush()
+            os.fsync(target.fileno())
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def vehicle_key(plate: str) -> str:

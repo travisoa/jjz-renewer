@@ -52,7 +52,7 @@ class UnattendedLoginTests(unittest.TestCase):
 
     def _login(self, gateway, business, state, guesses):
         output = StringIO()
-        with patch("sys.stdin.isatty", return_value=False), patch("jjz.cli.getpass") as prompt, \
+        with patch("sys.stdin.isatty", return_value=False), patch("jjz.cli.masked_input") as prompt, \
                 patch("jjz.cli.recognize_captcha", side_effect=guesses), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \

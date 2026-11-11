@@ -1,6 +1,6 @@
 # 进京证定期续办
 
-在 macOS 或 Linux 上运行的 Python 命令行工具：查询北京进京证状态，按官方规则自动续办六环外证，六环内证按需手动办理。核心功能只用标准库。可以由 macOS launchd 或 Linux systemd 定时任务运行，也可以由 Codex、Claude Code 等代理按 [AGENTS.md](AGENTS.md) 的流程代为操作。本项目参考了 [bihongfly/jinjingzheng](https://github.com/bihongfly/jinjingzheng)，代码为独立实现，见下文"参考与致谢"。
+在 macOS 或 Linux 上运行的 Python 命令行工具：查询北京进京证状态，按官方规则自动续办六环外证，六环内证按需手动办理。核心功能只用标准库。可以由 macOS launchd 或 Linux systemd 定时任务运行，也可以由 Codex、Claude Code 等代理按 [AGENTS.md](AGENTS.md) 的流程代为操作。
 
 ## 功能
 
@@ -44,14 +44,15 @@ python3 -m venv .venv
 
 ```sh
 python3 -m jjz init                              # 按示例补建 600 权限的 config.toml 和 secrets/login.toml，不覆盖已有文件
+python3 -m jjz setup                             # 按提示登录、选择车辆、填写申请模板和办理方式，手机号和密码显示为 *
 python3 -m jjz auth-set --login --method sms     # 手机号登录，核验目标车辆后保存业务凭证（也可用 --method password）
 python3 -m jjz doctor                            # 离线检查配置和模板
 python3 -m jjz status                            # 在线只读查询
 ```
 
-1. 在 `config.toml` 填写本人车牌。要用密码自动登录时，在 `secrets/login.toml` 填写手机号和密码；只有登录命令和自动重新登录读取这个文件。示例配置默认开启凭证失效时的无人值守自动登录（`[api].auto_relogin = true`），用 `doctor` 确认 `auto_relogin: ready`；不保存密码时改为 `false`。两份示例分别是 [jjz/config.example.toml](jjz/config.example.toml) 和 [jjz/login.example.toml](jjz/login.example.toml)，真实文件已列入 `.gitignore`。
+1. 运行 `setup` 按提示完成第 1 至 3 步，它同时写入办理方式（`auto_renew`、`submission_enabled`）并生成定时任务文件，按结尾提示的命令加载；也可以直接编辑配置：在 `config.toml` 填写本人车牌。要用密码自动登录时，在 `secrets/login.toml` 填写手机号和密码；只有登录命令和自动重新登录读取这个文件。示例配置默认开启凭证失效时的无人值守自动登录（`[api].auto_relogin = true`），用 `doctor` 确认 `auto_relogin: ready`；不保存密码时改为 `false`。两份示例分别是 [jjz/config.example.toml](jjz/config.example.toml) 和 [jjz/login.example.toml](jjz/login.example.toml)，真实文件已列入 `.gitignore`。
 2. 按 App「进京信息」页填写申请模板：进京目的、目的地区县及详细地址、目的地坐标、是否已在京（在京填在京地址及坐标，不在京填进京道路及坐标）、提交时所在位置坐标。代码表写在模板注释里，坐标均为高德（GCJ-02）经纬度。外证用 `[application]`，内证用 `[inside_application]`，内证模板不填不影响外证。
-3. 用 `auth-set --login` 登录并保存业务凭证；也可以按 [办理凭证获取](docs/login-usage.md) 从 App 查询请求中取得凭证，再运行 `auth-set` 隐藏输入。凭证保存为 600 权限的私有文件，不进入命令参数、提交记录或程序输出。
+3. 用 `auth-set --login` 登录并保存业务凭证；也可以按 [办理凭证获取](docs/login-usage.md) 从 App 查询请求中取得凭证，再运行 `auth-set` 输入（显示为 `*`）。凭证保存为 600 权限的私有文件，不进入命令参数、提交记录或程序输出。
 4. `doctor` 显示 `outside_application: ready`，并且 `status` 能查到本人车辆后，配置就完成了。
 
 ## 日常命令
@@ -69,7 +70,8 @@ python3 -m jjz status                            # 在线只读查询
 | `python3 -m jjz doctor` | 离线检查 | 否 |
 | `python3 -m jjz login-check` | 只检查官方登录入口和证书，不需要账号 | 否 |
 | `python3 -m jjz login --method sms\|password` | 手机号登录并核验目标车辆，不保存凭证 | 否 |
-| `python3 -m jjz auth-set [--login --method sms\|password]` | 隐藏输入凭证，或登录核验后保存凭证 | 否 |
+| `python3 -m jjz setup` | 按提示登录、从账号车辆中选择、填写申请模板和办理方式，并生成定时任务文件、提示加载命令；回车保留当前值 | 否 |
+| `python3 -m jjz auth-set [--login --method sms\|password]` | 输入凭证（显示为 `*`），或登录核验后保存凭证 | 否 |
 
 六环内证每年限 12 次，办理前先用 `status` 看剩余次数，再到 App 核对目的地。查询结果里没有要办类型的证件时，程序按类型切换处理：从六环外切到六环内，北京时间 12 点前申请当天生效，12 点后申请次日生效；从六环内切回六环外，等六环内证到期当天申请、次日生效，定时续办照常处理。能否办理和生效日以服务端可办标志和可选日期为准。切换后到 App 核对新证和原证的状态。
 
@@ -92,12 +94,30 @@ python3 -m jjz --config config-car2.toml doctor
 
 ## 自动续办
 
-定时任务有两种，选一种即可，都只办六环外证，并跳过按需办理（`auto_renew = false`）的车：
+定时任务有两种：**AI 代理定时任务**由代理应用到点运行，**系统定时任务**由 macOS launchd 或 Linux systemd 到点运行。系统定时任务又有两种配置办法，一共三种做法，选一种即可：
 
-- **系统定时任务**：由 macOS launchd 或 Linux systemd 直接运行本程序，结果写日志，可选用飞书机器人通知（见「飞书通知」）。
-- **AI 代理定时任务**：在 Claude 应用等支持定时任务的代理里新建任务，代理按 [AGENTS.md](AGENTS.md) 办理和检查，汇报结果，需要你处理时推送通知。运行时间自己定，建议到期当天 `earliest_time` 之后办理一次，稍晚再检查一次。
+| | AI 代理定时任务 | 系统定时任务，代理配置 | 系统定时任务，本人配置 |
+| --- | --- | --- | --- |
+| 每次运行 | Claude 应用等代理按 [AGENTS.md](AGENTS.md) 运行命令并判断结果 | 系统直接运行本程序，没有代理参与 | 同左 |
+| 配置办法 | 对代理说一段话，由它建定时任务 | 对代理说一段话，由它改配置、生成并加载任务 | 本人运行 `setup` 向导或一键脚本，按提示输入 |
+| 运行条件 | 到点时电脑开机联网，代理应用在运行 | 机器开机联网，适合放在服务器上 | 同左 |
+| 结果 | 代理汇报，并发飞书卡片或应用推送 | 写日志，带 `--notify` 时发飞书卡片 | 同左 |
+| 出问题时 | 代理说明原因，网络错误重试一次 | 按程序固定逻辑处理，需要你处理时通知 | 同左 |
+| 代理用量 | 每次运行都消耗 | 只在配置时消耗 | 不消耗 |
 
-不管用哪种，实际提交都还要求配置里 `[renewal].submission_enabled = true`；开关没开时只做校验，返回 `blocked`。同一辆车只在一台机器上定时运行，提交记录不跨机器共享。
+三种做法都只办六环外证，并跳过按需办理（`auto_renew = false`）的车。实际提交都还要求配置里 `[renewal].submission_enabled = true`；开关没开时只做校验，返回 `blocked`。登录都由本人在终端输入，代理不代输。同一辆车只在一台机器上定时运行，提交记录不跨机器共享。
+
+### AI 代理定时任务
+
+在 Claude 应用等支持定时任务的代理里打开本项目，说下面这段话，星期和时间换成自己的。建议到期当天 `earliest_time` 之后办理一次，稍晚再检查一次。
+
+```text
+给这个项目建两个定时任务，按 AGENTS.md 处理 config.toml 这辆车的六环外进京证：
+每周日 08:10 办理，校验通过时提交；09:10 检查结果，只检查不提交。
+两次结果都用飞书卡片私信给我。把配置里的提交开关打开。
+```
+
+代理每次运行按 AGENTS.md「定时代理检查」执行。飞书卡片由代理按项目技能 [jjz-feishu-card](.agents/skills/jjz-feishu-card/SKILL.md) 发送，需要本机装好 lark-cli（「飞书通知」第 1 至 4 步），接收人 open_id 放在环境变量 `FEISHU_OWNER_OPEN_ID`；不用飞书时去掉那一句，改由代理应用推送。
 
 ### 系统定时任务
 
@@ -108,7 +128,24 @@ python3 -m jjz --config config-car2.toml doctor
 
 运行时间默认是 `earliest_time`（默认 08:00）后 10 分钟，`--time` 可改，不能早于 `earliest_time`。星期和时间以运行定时任务的主机本地时间为准。
 
-**macOS**：`schedule` 生成调度文件，不自动加载。`--weekday` 是星期几（1 为周一，7 为周日）。任务名是 `local.jjz.renew.<配置文件名>`，每周排法的两次运行在同一个任务里。
+**由代理配置**：对代理说清哪辆车、排法和时间、是否实际提交、是否通知，代理按 AGENTS.md「后台定时任务」改配置、预演、生成并加载任务。配在本机：
+
+```text
+把 config.toml 这辆车的进京证续办配成系统定时任务：每周日 08:10 办理，实际提交，
+把提交开关打开，带飞书通知。加载后告诉我下次运行时间。
+```
+
+部署到服务器：
+
+```text
+把本项目部署到 SSH 主机 <别名>，用系统定时任务续办 config.toml 这辆车：每天 08:10，
+实际提交，把提交开关打开，装上验证码识别，开机自启。配置用本机这份，登录在我的终端里
+启动、由我输入。启用前停掉这辆车在本机的定时任务。
+```
+
+**本人配置**：运行 `python3 -m jjz setup`，按提示登录、选车、填写地点和办理方式，再按结尾提示的命令加载任务；Linux 服务器用下文的一键脚本，依赖安装、`setup`、启用任务和开机自启一次完成。也可以让代理代为运行向导或脚本：手机号、密码和验证码仍由你输入，其余按你说的填。不用向导时，直接用下面的命令。
+
+**macOS**：`schedule` 生成 launchd 调度文件，不自动加载。`--weekday` 是星期几（1 为周一，7 为周日）。任务名是 `local.jjz.renew.<配置文件名>`，每周排法的两次运行在同一个任务里。
 
 ```sh
 python3 -m jjz schedule --submit                              # 每天 08:10；不带 --submit 只预演
@@ -119,44 +156,36 @@ launchctl bootout "gui/$(id -u)/local.jjz.renew.config"       # 停止
 tail -n 5 data/launchd.log                                    # 最近几次结果
 ```
 
-调度文件和日志都在该配置的数据目录，`schedule` 输出的 `label`、`path` 就是任务名和文件路径；其他车辆把 `--config config-car2.toml` 写在 `schedule` 前面。`schedule` 不覆盖已有文件，改排法或时间时先 `bootout`、移走旧调度文件再重新生成；项目目录移动或 Python 升级小版本后也要这样重新生成。睡眠时错过的任务在唤醒后补跑一次。
+调度文件和日志都在该配置的数据目录，`schedule` 输出的 `label`、`path` 就是任务名和文件路径；其他车辆把 `--config config-car2.toml` 写在 `schedule` 前面。`schedule` 不覆盖已有文件，改排法或时间时先 `bootout`、移走旧调度文件再重新生成；项目目录移动或 Python 升级小版本后也要这样重新生成。`setup` 直接替换调度文件，已加载的任务按它结尾提示的命令重新加载后才生效。睡眠时错过的任务在唤醒后补跑一次。
 
-**Linux**：用 systemd 用户定时器，实例名是配置文件名（不含 `.toml`）。按下面内容创建两个文件，把 `/path/to/jjz-renewer` 换成项目目录，`/usr/bin/python3` 换成 `command -v python3` 的结果。改成每周排法时，把 `OnCalendar` 换成两行，如 `Sun *-*-* 08:10:00` 和 `Sun *-*-* 09:10:00`。
-
-```ini
-# ~/.config/systemd/user/jjz-renew@.service
-[Unit]
-Description=jjz outside renewal (%i)
-
-[Service]
-Type=oneshot
-WorkingDirectory=/path/to/jjz-renewer
-ExecStart=/usr/bin/python3 -m jjz --config /path/to/jjz-renewer/%i.toml run --scheduled --permit outside --submit
-UMask=0077
-Environment=PYTHONUNBUFFERED=1 PYTHONUTF8=1
-```
-
-```ini
-# ~/.config/systemd/user/jjz-renew@.timer
-[Unit]
-Description=Daily jjz outside renewal (%i)
-
-[Timer]
-# 每天 08:10；关机时错过的开机后补跑
-OnCalendar=*-*-* 08:10:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-```
+**Linux 服务器**：用要运行定时任务的用户登录服务器，运行：
 
 ```sh
-systemctl --user daemon-reload
-systemctl --user enable --now jjz-renew@config.timer          # 其他车辆如 jjz-renew@config-car2.timer
-systemctl --user list-timers 'jjz-renew*'                     # 已启用的定时器和下次运行时间
-journalctl --user -u jjz-renew@config.service -n 5 -o cat     # 最近几次结果
-loginctl enable-linger "$USER"                                # 用户未登录时也运行
+bash <(curl -fsSL https://raw.githubusercontent.com/travisoa/jjz-renewer/main/scripts/deploy-linux.sh)
 ```
+
+已经下载了项目时，也可以在项目目录运行 `scripts/deploy-linux.sh`。脚本按下面的顺序进行，需要输入时会提示：
+
+1. 检查环境，缺少的必选依赖（git、Python 3.11+、openssl、时区数据、CA 证书）用 apt、dnf 或 yum 自动安装，需要 root 或 sudo。
+2. 下载项目到 `~/jjz-renewer`（`JJZ_DIR` 可改），已下载的则更新。
+3. 选装可选依赖，可多选：图形验证码自动识别（推荐，服务器没有图形界面时登录需要）、飞书通知（Node.js 和 lark-cli）、tesseract 备用识别。
+4. 运行 `setup`：输入手机号和密码登录（显示为 `*`，失败可改用短信验证码），保存凭证，并选择是否保存密码用于自动重新登录；从账号已绑定的车辆中选择要续办的车（未绑定的车先在北京交警 App 绑定，再输入 `r` 刷新）；逐辆填写申请地点，选择每天或每周办理、运行时间（回车用默认）和是否实际提交；预演一次，并生成定时任务。
+5. 启用定时任务，并询问是否开机自启（开启 linger，服务器重启后不用登录也照常运行）。
+
+重复运行会更新项目、保留已填的配置（回车即可），并按新设置替换定时任务。
+
+也可以手动部署：`schedule` 在 Linux 上生成 systemd 用户单元 `jjz-renew-<配置文件名>.service` 和 `.timer`，写在该配置的数据目录。
+
+```sh
+python3 -m jjz schedule --submit
+systemctl --user link "$PWD/data/jjz-renew-config.service"
+systemctl --user enable --now "$PWD/data/jjz-renew-config.timer"
+systemctl --user list-timers 'jjz-renew*'                    # 已启用的定时器和下次运行时间
+journalctl --user -u jjz-renew-config.service -n 5 -o cat    # 最近几次结果
+loginctl enable-linger "$USER"                               # 用户未登录时也运行
+```
+
+关机时错过的运行在开机后补跑一次。
 
 平时也可以直接让 Codex 或 Claude Code 在本项目里"看下进京证""续一下"。
 
@@ -169,7 +198,7 @@ loginctl enable-linger "$USER"                                # 用户未登录�
 3. 查自己的 open_id：运行 `lark-cli auth login` 并按提示授权，再运行 `lark-cli contact +get-user --as user`，输出里 `ou_` 开头的 `open_id` 就是。
 4. 发一条测试消息，确认机器人能私信到你：`lark-cli im +messages-send --as bot --user-id ou_xxx --text "进京证通知测试"`。
 5. 把 open_id 填进配置的 `[notify]`：`feishu_open_id = "ou_xxx"`。open_id 只放在本机配置里，不要写进仓库。
-6. 生成定时任务时加 `--notify`，如 `python3 -m jjz schedule --submit --notify`，`schedule` 会把 lark-cli 和 Node.js 所在目录写进任务的 `PATH`。Linux 在 `ExecStart` 末尾加 `--notify`；lark-cli 不在 `/usr/bin` 这类默认目录时，再加一行 `Environment=PATH=<lark-cli 和 node 所在目录>:/usr/bin:/bin`。
+6. 生成定时任务时加 `--notify`，如 `python3 -m jjz schedule --submit --notify`；`setup` 和部署脚本在填写了接收人 open_id 时自动加上，不发通知时填 `-`。`schedule` 会把 lark-cli 和 Node.js 所在目录写进任务的 `PATH`。
 
 日志里每次运行的结果带 `notify`：`sent` 是卡片已发出，`sent_text` 是卡片失败、改发了文字，`failed` 是没发出去，原因见 `notify_reason`。通知失败不影响办理结果和退出码。卡片只含程序输出的脱敏信息。AI 代理定时任务自己发通知，运行的命令不带 `--notify`，以免重复。
 
@@ -216,6 +245,7 @@ docs/             凭证获取与登录验证范围、参考研究
 examples/         演示用响应样本（演示车牌与示例配置一致）：
                   python3 -m jjz --config jjz/config.example.toml plan --fixture examples/state.json --at 2026-10-25T09:00:00+08:00
 requirements.txt  可选的验证码识别依赖（核心无第三方依赖），文末注明可选的飞书 CLI
+scripts/          Linux 服务器一键部署脚本 deploy-linux.sh
 .agents/skills/   代理技能：jjz-feishu-card 飞书卡片规范（.claude/skills 链接到这里）
 AGENTS.md         代理操作说明（CLAUDE.md 引用同一份）
 ```

@@ -156,7 +156,9 @@ class NotifySettingTests(NotifyCase):
 
     def schedule(self, which):
         output = StringIO()
-        with patch("jjz.cli.shutil.which", side_effect=which.get), redirect_stdout(output):
+        # The launchd plist is read below; tests/test_systemd.py covers Linux.
+        with patch("sys.platform", "darwin"), patch("jjz.cli.shutil.which", side_effect=which.get), \
+                redirect_stdout(output):
             code = main(["--config", str(self.config), "schedule", "--submit", "--notify"])
         return code, json.loads(output.getvalue())
 

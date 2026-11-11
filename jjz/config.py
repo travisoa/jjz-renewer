@@ -24,6 +24,8 @@ IN_BEIJING_FIELDS = ("zjxxdz", "zjxxdzgdjd", "zjxxdzgdwd")
 ROAD_FIELDS = ("jjlk", "jjlkmc", "jjlkgdjd", "jjlkgdwd")
 APPLICATION_FIELDS = frozenset(REQUIRED_FIELDS + IN_BEIJING_FIELDS + ROAD_FIELDS + ("txrxx",))
 LONGITUDES = frozenset({"jjdzgdjd", "sqdzgdjd", "zjxxdzgdjd", "jjlkgdjd"})
+CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")  # HH:MM
+PLACEHOLDER_PLATE = "冀A00000"  # the example config's plate
 
 
 def _origin(value: str) -> str:
@@ -220,7 +222,7 @@ def load_config(path: Path | str) -> Settings:
     if permit not in {"outside", "inside"}:
         raise ConfigError("vehicle.default_permit 仅支持 outside 或 inside。")
     earliest = string(renewal, "earliest_time", "08:00", "renewal.earliest_time")
-    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", earliest):
+    if not CLOCK.fullmatch(earliest):
         raise ConfigError("renewal.earliest_time 必须是 HH:MM 时间。")
     lead = renewal.get("outside_lead_days", 0)
     if type(lead) is not int or lead not in (0, 1):
@@ -260,6 +262,23 @@ def load_config(path: Path | str) -> Settings:
 _TABLE_HEADER = re.compile(r"\s*\[\s*([A-Za-z0-9_-]+)\s*\]\s*(?:#.*)?")
 
 
+def _trailing_comment(line: str) -> str:
+    """Return an assignment line's comment with the spaces before it, or ''.
+
+    A # inside a string is not a comment: the comment starts at the first # whose
+    preceding text is already a complete assignment.
+    """
+    for index, char in enumerate(line):
+        if char != "#":
+            continue
+        try:
+            tomllib.loads(line[:index])
+        except tomllib.TOMLDecodeError:
+            continue
+        return line[len(line[:index].rstrip()):]
+    return ""
+
+
 def _assign(lines: list[str], table: str, key: str, literal: str) -> None:
     """Set key in a plain [table] of a line-oriented config, adding the line or table if absent."""
     start = end = None
@@ -278,7 +297,7 @@ def _assign(lines: list[str], table: str, key: str, literal: str) -> None:
     assignment = re.compile(r"\s*" + re.escape(key) + r"\s*=")
     for index in range(start + 1, len(lines) if end is None else end):
         if assignment.match(lines[index]):
-            lines[index] = f"{key} = {literal}"
+            lines[index] = f"{key} = {literal}{_trailing_comment(lines[index])}"
             return
     lines.insert(start + 1, f"{key} = {literal}")
 

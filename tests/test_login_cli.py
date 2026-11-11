@@ -30,7 +30,7 @@ class LoginCliTests(unittest.TestCase):
     def test_certificate_failure_before_phone_password_captcha_or_sms(self):
         gateway = Mock()
         gateway.preflight.side_effect = AuthError("证书校验失败", category="certificate")
-        with patch("sys.stdin.isatty", return_value=True), patch("jjz.cli.getpass") as prompt:
+        with patch("sys.stdin.isatty", return_value=True), patch("jjz.cli.masked_input") as prompt:
             with self.assertRaises(AuthError):
                 interactive_login(self.settings, "sms", gateway)
         prompt.assert_not_called()
@@ -72,14 +72,14 @@ class LoginCliTests(unittest.TestCase):
         output = StringIO()
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=capture), \
+                patch("jjz.cli.masked_input", side_effect=capture), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(output), \
                 redirect_stderr(output):
             result = interactive_login(self.settings, "password", gateway)
         answers.assert_not_called()
-        self.assertEqual(prompts, ["请本人识别图形验证码并输入（隐藏输入）: "])
+        self.assertEqual(prompts, ["请本人识别图形验证码并输入: "])
         gateway.login_password.assert_called_once_with("13800000000", "SYNTHETIC_PASSWORD", "ABCD")
         self.assertTrue(result["business_auth_verified"])
         self.assertFalse(result["credential_saved"])
@@ -90,7 +90,7 @@ class LoginCliTests(unittest.TestCase):
         gateway = Mock()
         self._login_file('phone = "13800000000"\n')
         with patch("sys.stdin.isatty", return_value=True), \
-                patch("jjz.cli.getpass") as prompt, redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
+                patch("jjz.cli.masked_input") as prompt, redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
                 self.assertRaises(ConfigError):
             interactive_login(self.settings, "password", gateway)
         prompt.assert_not_called()
@@ -104,7 +104,7 @@ class LoginCliTests(unittest.TestCase):
         output = StringIO()
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", return_value="ab12"), \
-                patch("jjz.cli.getpass") as prompt, \
+                patch("jjz.cli.masked_input") as prompt, \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(output), \
@@ -125,7 +125,7 @@ class LoginCliTests(unittest.TestCase):
         self._login_file('phone = "13800000000"\npassword = "SYNTHETIC_PASSWORD"\n')
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", side_effect=["aaaa", "bbbb"]), \
-                patch("jjz.cli.getpass") as prompt, \
+                patch("jjz.cli.masked_input") as prompt, \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
@@ -143,7 +143,7 @@ class LoginCliTests(unittest.TestCase):
         self._login_file('phone = "13800000000"\npassword = "SYNTHETIC_PASSWORD"\n')
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", return_value="ab12"), \
-                patch("jjz.cli.getpass") as prompt, redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
+                patch("jjz.cli.masked_input") as prompt, redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
                 self.assertRaises(AuthError):
             interactive_login(self.settings, "password", gateway)
         answers.assert_not_called()
@@ -155,7 +155,7 @@ class LoginCliTests(unittest.TestCase):
         output = StringIO()
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=["13800000000", "ABCD", "123456"]), \
+                patch("jjz.cli.masked_input", side_effect=["13800000000", "ABCD", "123456"]), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(output), \
@@ -180,7 +180,7 @@ class LoginCliTests(unittest.TestCase):
                 patch("sys.stdin.isatty", return_value=True), \
                 patch("builtins.input") as answers, \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=["13800000000", "ABCD", "123456"]), \
+                patch("jjz.cli.masked_input", side_effect=["13800000000", "ABCD", "123456"]), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(StringIO()) as output, \
@@ -203,7 +203,7 @@ class LoginCliTests(unittest.TestCase):
         self.settings.auth_file.write_text("SYNTHETIC_OLD_AUTH")
         with patch("sys.stdin.isatty", return_value=True), \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=["13800000000", "ABCD", "123456"]), \
+                patch("jjz.cli.masked_input", side_effect=["13800000000", "ABCD", "123456"]), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(StringIO()), redirect_stderr(StringIO()), \
@@ -217,7 +217,7 @@ class LoginCliTests(unittest.TestCase):
         self.settings.auth_file.write_text("SYNTHETIC_OLD_AUTH")
         with patch("sys.stdin.isatty", return_value=True), \
                 patch("jjz.cli.recognize_captcha", return_value=None), \
-                patch("jjz.cli.getpass", side_effect=["13800000000", "ABCD", "123456"]), \
+                patch("jjz.cli.masked_input", side_effect=["13800000000", "ABCD", "123456"]), \
                 patch("jjz.cli.BusinessLoginClient", return_value=business), \
                 patch("jjz.credentials.ApiClient", return_value=state), \
                 patch("jjz.cli.webbrowser.open", return_value=True), redirect_stdout(StringIO()), redirect_stderr(StringIO()):

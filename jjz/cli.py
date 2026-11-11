@@ -2,7 +2,6 @@
 
 import argparse
 from datetime import datetime
-from getpass import getpass
 import hashlib
 from importlib.resources import files
 import json
@@ -10,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -21,12 +21,13 @@ from . import feishu
 from .api import ApiClient, ApiError, BusinessLoginClient
 from .auth import AuthError, LoginGateway
 from .captcha_ocr import recognize_captcha
-from .config import ConfigError, config_for_vehicle, load_config, rewrite_config
+from .config import CLOCK, ConfigError, config_for_vehicle, load_config, rewrite_config
 from .credentials import (callback_ticket, save_authorization, validate_phone_login_settings,
-                          verify_phone_authorization)
+                          verify_account_authorization, verify_phone_authorization)
 from .domain import DomainError, account_vehicles, normalize, plan, record_type, select_vehicle
+from .prompt import masked_input
 from .runtime import AVAILABLE_FLAG, describe, execute, mask_plate
-from .storage import BusyError, Journal, credential_lock, exclusive
+from .storage import BusyError, Journal, credential_lock, exclusive, replace_file
 
 
 BEIJING = ZoneInfo("Asia/Shanghai")
@@ -68,6 +69,7 @@ def parser():
     sub = root.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="按示例补建 config.toml 和 secrets/login.toml，不覆盖已有文件")
     sub.add_parser("doctor", help="本地检查，不发起网络请求")
+    sub.add_parser("setup", help="本人在交互式终端按提示登录、选择车辆、填写申请模板和办理方式，敏感输入显示为 *")
     auth_set = sub.add_parser("auth-set", help="本人在本机交互输入或手机号登录并保存业务凭证")
     auth_set.add_argument("--login", action="store_true", help="通过本人手机号登录并验证业务凭证")
     auth_set.add_argument("--method", choices=["password", "sms"], default="password")
@@ -91,7 +93,8 @@ def parser():
     resolve = sub.add_parser("resolve", help="在 App 确认未提交后，解除一条本地提交保护")
     resolve.add_argument("--attempt", required=True)
     resolve.add_argument("--confirmed-not-submitted", action="store_true", required=True)
-    service = sub.add_parser("schedule", help="生成 macOS 定时任务 plist（不自动加载）；默认每天运行一次")
+    service = sub.add_parser("schedule", help="生成定时任务（macOS 为 launchd plist，Linux 为 systemd 用户单元），"
+                                              "不自动加载；默认每天运行一次")
     service.add_argument("--weekday", type=int, choices=range(1, 8), metavar="1-7",
                          help="改为每周这天办理一次（1 为周一，7 为周日），之后再检查一次兼作重试")
     service.add_argument("--time", help="运行时间 HH:MM，以本机本地时间为准；默认是 earliest_time 后 10 分钟")
@@ -107,12 +110,80 @@ def _minutes(clock):
     return int(hour) * 60 + int(minute)
 
 
-def render_schedule(settings, args):
+def _hhmm(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def default_start(settings):
+    # A margin past earliest_time keeps a slightly slow clock from waiting out the day.
+    return min(_minutes(settings.earliest_time) + 10, 23 * 60 + 59)
+
+
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _job_files(settings):
+    """This config's job name and files: a systemd service and timer on Linux, a launchd plist elsewhere."""
+    stem = settings.config_path.stem
+    if sys.platform.startswith("linux"):
+        unit = "jjz-renew-" + stem
+        return unit, [settings.data_dir / (unit + suffix) for suffix in (".service", ".timer")]
+    label = "local.jjz.renew." + stem
+    return label, [(settings.data_dir / (label + ".plist")).resolve()]
+
+
+def current_schedule(settings):
+    """First run of this config's written job as (weekday or None, "HH:MM"); None without one."""
+    _, paths = _job_files(settings)
+    try:
+        if sys.platform.startswith("linux"):
+            day, clock = re.search(r"^OnCalendar=(?:(\w+) )?\*-\*-\* (\d\d:\d\d):00$",
+                                   paths[1].read_text(encoding="utf-8"), re.MULTILINE).groups()
+            return (WEEKDAYS.index(day) + 1 if day else None), clock
+        first = plistlib.loads(paths[0].read_bytes())["StartCalendarInterval"][0]
+        return first.get("Weekday"), _hhmm(first["Hour"] * 60 + first["Minute"])
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
+def load_commands(job):
+    """Shell commands that load a written job, after stopping one loaded from an earlier file."""
+    if job["scheduler"] == "systemd":
+        return [f"systemctl --user disable --now {job['label']}.timer  # 已启用过时先停用",
+                "systemctl --user link " + shlex.quote(job["service"]),
+                "systemctl --user enable --now " + shlex.quote(job["path"])]
+    return [f'launchctl bootout "gui/$(id -u)/{job["label"]}"  # 已加载过时先停止',
+            'launchctl bootstrap "gui/$(id -u)" ' + shlex.quote(job["path"])]
+
+
+def _unit_word(text):
+    # systemd expands % specifiers and splits on spaces; quote each word and double the percent signs.
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
+
+
+def _systemd_units(stem, command, environment, runs):
+    """Texts of a oneshot service and of the timer that starts it; linking and enabling stay manual."""
+    project = Path(__file__).resolve().parent.parent
+    calendars = "".join(f"OnCalendar={WEEKDAYS[weekday - 1] + ' ' if weekday else ''}*-*-* {_hhmm(moment)}:00\n"
+                        for weekday, moment in runs)
+    service = (
+        f"[Unit]\nDescription=jjz outside renewal ({stem})\n\n"
+        f"[Service]\nType=oneshot\nWorkingDirectory={str(project).replace('%', '%%')}\n"
+        f"ExecStart={' '.join(_unit_word(word) for word in command)}\nUMask=0077\n"
+        f"Environment={' '.join(_unit_word(f'{key}={value}') for key, value in environment.items())}\n")
+    # Persistent runs a time missed while the server was off once at boot.
+    timer = (
+        f"[Unit]\nDescription=jjz outside renewal schedule ({stem})\n\n"
+        f"[Timer]\n{calendars}Persistent=true\n\n[Install]\nWantedBy=timers.target\n")
+    return service, timer
+
+
+def render_schedule(settings, args, *, replace=False):
+    """Write this config's job files; only setup replaces existing ones, and then says how to reload."""
     earliest = _minutes(settings.earliest_time)
     if args.time is None:
-        # A margin past earliest_time keeps a slightly slow clock from waiting out the day.
-        start = min(earliest + 10, 23 * 60 + 59)
-    elif re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", args.time):
+        start = default_start(settings)
+    elif CLOCK.fullmatch(args.time):
         start = _minutes(args.time)
     else:
         raise ConfigError("--time 必须是 HH:MM 时间")
@@ -132,20 +203,20 @@ def render_schedule(settings, args):
         lark, node = shutil.which("lark-cli"), shutil.which("node")
         if not lark:
             raise ConfigError("--notify 需要本机已安装并配置 lark-cli，见 README「飞书通知」")
-        # launchd starts jobs with a bare PATH, and lark-cli is a Node script.
+        # launchd and systemd start jobs with a bare PATH, and lark-cli is a Node script.
         folders = [str(Path(path).parent) for path in (lark, node) if path]
         environment["PATH"] = ":".join(dict.fromkeys([*folders, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
-    label = "local.jjz.renew." + settings.config_path.stem
     runs = [(args.weekday, start)]
     if args.weekday:
         # The weekly check reruns the same job: it verifies the renewal and retries one that failed
         # before submitting, while submission protection stops a second submission.
         day, moment = divmod((args.weekday - 1) * 1440 + start + args.check_after, 1440)
         runs.append((day % 7 + 1, moment))
-    path = (settings.data_dir / (label + ".plist")).resolve()
-    if path.exists():
+    label, paths = _job_files(settings)
+    if not replace and any(path.exists() for path in paths):
         raise ConfigError("调度文件已存在；先停止旧任务并移走旧调度文件，再重新生成")
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    write = replace_file if replace else private_write
     # A pinned outside target keeps manual inside requests out of the background job.
     # --scheduled lets a later switch to on-demand stop the job without reloading it.
     command = [sys.executable, "-m", "jjz", "--config", str(settings.config_path),
@@ -154,6 +225,13 @@ def render_schedule(settings, args):
         command.append("--submit")
     if args.notify:
         command.append("--notify")
+    summary = {"runs": [{"weekday": weekday, "time": _hhmm(moment)} for weekday, moment in runs],
+               "submission": args.submit, "notify": args.notify, "permit": "outside", "loaded": False}
+    if sys.platform.startswith("linux"):
+        for path, unit in zip(paths, _systemd_units(settings.config_path.stem, command, environment, runs)):
+            write(path, unit.encode("utf-8"))
+        return {"action": "schedule_created", "scheduler": "systemd", "label": label,
+                "service": str(paths[0]), "path": str(paths[1]), **summary}
     intervals = []
     for weekday, moment in runs:
         interval = {"Hour": moment // 60, "Minute": moment % 60}
@@ -173,10 +251,8 @@ def render_schedule(settings, args):
         "StandardErrorPath": str(settings.data_dir / "launchd.log"),
         "EnvironmentVariables": environment,
     }
-    private_write(path, plistlib.dumps(payload))
-    return {"action": "schedule_created", "label": label, "path": str(path),
-            "runs": [{"weekday": weekday, "time": f"{moment // 60:02d}:{moment % 60:02d}"} for weekday, moment in runs],
-            "submission": args.submit, "notify": args.notify, "permit": "outside", "loaded": False}
+    write(paths[0], plistlib.dumps(payload))
+    return {"action": "schedule_created", "scheduler": "launchd", "label": label, "path": str(paths[0]), **summary}
 
 
 def _ask_captcha(settings, image):
@@ -188,7 +264,7 @@ def _ask_captcha(settings, image):
         opened = webbrowser.open(captcha_path.as_uri())
         if not opened:
             notice("请打开验证码图片：" + str(captcha_path))
-        return getpass("请本人识别图形验证码并输入（隐藏输入）: ").strip()
+        return masked_input("请本人识别图形验证码并输入: ").strip()
 
 
 def _with_graphic_captcha(gateway, settings, submit, *, unattended=False):
@@ -262,6 +338,20 @@ def _same_vehicle_configs(settings):
             if path != settings.config_path and config.plate == settings.plate]
 
 
+def new_vehicle_config(settings, base_text, plate, taken):
+    """Write the first free config-carN.toml beside the config, copied with both switches off."""
+    folder, number = settings.config_path.parent, 2
+    while True:
+        path = folder / f"config-car{number}.toml"
+        data_dir = (folder / "data" / f"car{number}").resolve()
+        if not (os.path.lexists(path) or data_dir.exists() or data_dir in taken):
+            break
+        number += 1
+    private_write(path, config_for_vehicle(base_text, plate, f"data/car{number}").encode("utf-8"))
+    taken.add(data_dir)
+    return path
+
+
 def sync_vehicles(settings, response, *, create=False):
     """Match the account's vehicles to config files; with create, add one for each vehicle without.
 
@@ -273,9 +363,8 @@ def sync_vehicles(settings, response, *, create=False):
     covering = {}
     for path, config in configs.items():
         covering.setdefault(config.plate, []).append(path)
-    folder = settings.config_path.parent
     taken = {config.data_dir for config in configs.values()}
-    base_text, number, created, vehicles = None, 2, 0, []
+    base_text, created, vehicles = None, 0, []
     for plate, vehicle in account:
         entries = [{"file": path.name, "auto_renew": configs[path].auto_renew,
                     "submission_enabled": configs[path].submission_enabled}
@@ -283,14 +372,7 @@ def sync_vehicles(settings, response, *, create=False):
         if create and not entries:
             if base_text is None:
                 base_text = settings.config_path.read_text(encoding="utf-8")
-            while True:
-                path = folder / f"config-car{number}.toml"
-                data_dir = (folder / "data" / f"car{number}").resolve()
-                if not (os.path.lexists(path) or data_dir.exists() or data_dir in taken):
-                    break
-                number += 1
-            private_write(path, config_for_vehicle(base_text, plate, f"data/car{number}").encode("utf-8"))
-            taken.add(data_dir)
+            path = new_vehicle_config(settings, base_text, plate, taken)
             created += 1
             entries = [{"file": path.name, "auto_renew": False, "submission_enabled": False, "created": True}]
         vehicles.append({"vehicle": mask_plate(plate), "can_apply": _can_apply(vehicle), "configs": entries})
@@ -325,17 +407,23 @@ def _create_configs(settings, response):
                                 for entry in item["configs"] if entry.get("created")]}
 
 
-def _finish_login(settings, gateway, result, *, save, create_configs=False):
+def _finish_login(settings, gateway, result, *, save, create_configs=False, account=False):
     final_url, _ = gateway.take_callback(result)
     landing_path, ticket, state = callback_ticket(final_url)
     authorization = BusinessLoginClient(timeout=min(settings.timeout_seconds, 20)).exchange(
         landing_path, ticket, state)
-    response = verify_phone_authorization(settings, authorization)
-    summary = {"action": "business_login_verified", "business_auth_verified": True,
-               "credential_saved": False, "vehicle": mask_plate(settings.plate),
-               "records": len(normalize(response, settings.plate))}
+    if account:
+        # setup logs in before any vehicle is chosen, so the account's vehicle list is the check.
+        response = verify_account_authorization(settings, authorization)
+        summary = {"action": "business_login_verified", "business_auth_verified": True,
+                   "credential_saved": False, "vehicles": len(account_vehicles(response))}
+    else:
+        response = verify_phone_authorization(settings, authorization)
+        summary = {"action": "business_login_verified", "business_auth_verified": True,
+                   "credential_saved": False, "vehicle": mask_plate(settings.plate),
+                   "records": len(normalize(response, settings.plate))}
     if save:
-        # Saved only after the in-memory credential has queried the target vehicle.
+        # Saved only after the in-memory credential has queried the target vehicle or account.
         with exclusive(settings.data_dir):
             save_authorization(settings, authorization)
         summary["credential_saved"] = True
@@ -407,28 +495,31 @@ def with_relogin(settings, action, expired=lambda result: False):
     return action(), outcome
 
 
-def interactive_login(settings, method, gateway=None, *, save=False, create_configs=False):
+def interactive_login(settings, method, gateway=None, *, save=False, create_configs=False,
+                      account=False, phone=None, password=None):
+    """Log in with the saved phone and password, the ones setup just asked for, or typed ones."""
     if not sys.stdin.isatty():
         raise ConfigError("请在本机交互式终端运行 login，账号、密码和验证码不通过聊天或参数传入")
-    validate_phone_login_settings(settings)
-    phone, password = settings.read_login()
+    validate_phone_login_settings(settings, require_plate=not account)
+    if phone is None:
+        phone, password = settings.read_login()
     password = password if method == "password" else None
     if phone and method == "password" and not password:
         raise ConfigError("已配置 login.phone 时，密码登录还需要在 secrets/login.toml 填写 login.password。")
     gateway = _open_login(settings, gateway)
     if not phone:
-        phone = getpass("本人手机号（隐藏输入）: ").strip()
+        phone = masked_input("本人手机号: ").strip()
     if method == "password" and not password:
-        password = getpass("登录密码（隐藏输入，不保存）: ")
+        password = masked_input("登录密码（不保存）: ")
     if method == "sms":
         # A wrong graphic captcha is retried locally. A sent SMS is never requested again.
         _with_graphic_captcha(gateway, settings, lambda captcha: gateway.send_sms(phone, captcha))
-        sms_code = getpass("收到的短信验证码（隐藏输入，不保存）: ").strip()
+        sms_code = masked_input("收到的短信验证码（不保存）: ").strip()
         result = gateway.login_sms(phone, sms_code)
     else:
         result = _with_graphic_captcha(
             gateway, settings, lambda captcha: gateway.login_password(phone, password, captcha))
-    return _finish_login(settings, gateway, result, save=save, create_configs=create_configs)
+    return _finish_login(settings, gateway, result, save=save, create_configs=create_configs, account=account)
 
 
 # Outcomes of a run that sent an application; the card reports them as this run's submission.
@@ -525,6 +616,13 @@ def main(argv=None):
                   "vehicle": mask_plate(settings.plate), "timezone": "Asia/Shanghai",
                   "network_checked": False})
             return 0 if all(value == "ready" for value in checks.values()) else 2
+        if args.command == "setup":
+            if not sys.stdin.isatty():
+                raise ConfigError("请在交互式终端运行 setup，手机号和密码由本人输入")
+            # The wizard builds on this module, so it is loaded only when used.
+            from .wizard import run_wizard
+            emit({"action": "setup_saved", **run_wizard(settings)})
+            return 0
         if args.command == "auth-set":
             if not sys.stdin.isatty():
                 raise ConfigError("请在本机交互式终端运行 auth-set，避免明文进入命令和日志")
@@ -532,7 +630,7 @@ def main(argv=None):
                 # Only this interactive login adds configs; the unattended one never writes them.
                 emit(interactive_login(settings, args.method, save=True, create_configs=True))
                 return 0
-            token = getpass("Authorization（隐藏输入，不会打印）: ").strip()
+            token = masked_input("Authorization（不会打印）: ").strip()
             if not token or "\n" in token or "\r" in token:
                 raise ConfigError("Authorization 为空或包含换行")
             with exclusive(settings.data_dir):
