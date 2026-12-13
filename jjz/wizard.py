@@ -211,14 +211,19 @@ def _configure(plate, path, ask, relogin, receiver, configured):
     replace(settings, application={**settings.application, **application}).validate_application("outside")
 
     say(f"\n【{name} · 办理方式】")
+    say("  本车将启用定时检查（auto_renew = true）。")
     # Enter keeps the written job's schedule, and for a vehicle set up before, its submission switch.
     weekday, clock = current_schedule(settings) or (None, _hhmm(default_start(settings)))
     weekly = ask.ask("办理方式（1 每天检查、到期自动续办；2 每周固定一天办理）", "2" if weekday else "1",
                      choice("1", "2")) == "2"
     weekday = int(ask.ask("每周几办理（1 周一 … 7 周日）", str(weekday or ""), choice(*"1234567"))) if weekly else None
     clock = ask.ask("运行时间（HH:MM）", clock, _clock(settings.earliest_time))
-    submission = ask.confirm("到续办时间实际提交申请（否则只校验、不提交）",
-                             settings.submission_enabled if configured else True)
+    default_submit = configured and settings.submission_enabled
+    if default_submit:
+        say("  直接回车将允许定时任务在校验通过后实际提交申请。仅预演请输入 n。")
+    else:
+        say("  直接回车仅预演。如需定时任务在校验通过后实际提交申请，请输入 y。")
+    submission = ask.confirm("到续办时间实际提交申请（否则只校验、不提交）", default_submit)
 
     changes = {("vehicle", "plate"): plate, ("api", "auto_relogin"): relogin, ("renewal", "auto_renew"): True,
                ("renewal", "submission_enabled"): submission,
@@ -235,12 +240,19 @@ def _configure(plate, path, ask, relogin, receiver, configured):
         line += f"（申请 {preview['apply_date']} 起）"
     say("  " + line)
     if preview["action"] == "preview" and submission:
-        say(f"  现在已可办理，定时任务下次运行时提交；也可以立即运行 python3 -m jjz --config {path.name} run --submit")
+        say(f"  现在可办理。若需立即提交，请运行 python3 -m jjz --config {path.name} run --permit outside --submit")
     job = render_schedule(settings, Namespace(weekday=weekday, time=clock, check_after=60, submit=submission,
                                               notify=bool(receiver)), replace=True)
     # A job loaded from the replaced file keeps its old schedule and flags until it is loaded again.
-    say("  定时任务已写入" + ("；部署脚本会自动启用，单独运行 setup 时：" if job["scheduler"] == "systemd"
-                          else "，加载后生效："))
+    if preview["action"] not in {"wait", "preview"}:
+        say("  预演未通过，调度文件已写入。")
+        if job["scheduler"] == "systemd":
+            say("  经 Linux 一键部署运行时，脚本会停用这辆车的任务，不会启用。")
+        say("  查明原因前请勿加载。排查后按以下命令加载：")
+    elif job["scheduler"] == "systemd":
+        say("  调度文件已写入。部署脚本会自动启用任务。单独运行 setup 时，请按以下命令加载。")
+    else:
+        say("  调度文件已写入，按以下命令加载后生效。")
     for command in load_commands(job):
         say("    " + command)
     return {"config": path.name, "vehicle": name, "submission": submission, "notify": bool(receiver),

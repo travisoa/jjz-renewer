@@ -72,5 +72,8 @@ def verify_account_authorization(settings, authorization, client_factory=None):
 
 
 def save_authorization(settings, authorization):
-    """Atomically replace the credential with a 0600 file; called only by auth-set."""
+    """Check the credential's format and atomically save it with mode 0600.
+
+    Callers handle server verification. Manual auth-set only checks the format.
+    """
     replace_file(settings.auth_file, authorization_value(authorization).encode("utf-8"))

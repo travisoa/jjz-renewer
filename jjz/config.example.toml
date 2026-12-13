@@ -12,24 +12,24 @@ timeout_seconds = 20
 
 [vehicle]
 plate = "冀A00000" # 替换为本人车牌，避免处理同账号下其他车辆
-default_permit = "outside" # 日常自动续六环外；六环内通过 --permit inside 手动选择
+default_permit = "outside" # plan 和 run 省略 --permit 时使用。系统生成的定时任务固定指定 outside
 
 [renewal]
 earliest_time = "08:00" # 北京时间
 outside_lead_days = 0 # 默认到期当天申请次日生效；1 仅在本人接口确认允许时使用
-submission_enabled = false # 完成在线只读核验后再开启
+submission_enabled = false # 实际提交还需 run --submit。setup 会按向导选项写入此开关
 auto_renew = true # 自动续办；false 为按需办理：定时任务和定时代理跳过，只在本人点名时处理
 
 [storage]
 data_dir = "data" # 提交记录、运行锁和定时任务日志；每辆车的配置各用独立目录，如 data/car2
 
 [notify]
-# 可选：系统定时任务带 --notify 时，结果需要本人处理就用本机 lark-cli 机器人私信飞书卡片，见 README「飞书通知」
+# 可选：系统定时任务带 --notify 时，结果需要本人处理就用本机 lark-cli 机器人私信飞书卡片，见 docs/notification.md「本机准备」
 feishu_open_id = "" # 接收人的 open_id（ou_ 开头）；留空不发送
 
 [application]
 # 对应 App「进京信息」页。车辆、驾驶人、证件类型和进京日期由程序在提交前向服务端获取。
-# 坐标均为高德（GCJ-02）经纬度。空值会阻止真实提交。
+# 坐标均为高德（GCJ-02）经纬度。定时任务直接使用模板中的位置，不自动定位。必填项缺失会阻止提交。
 jjmd = "" # 进京目的代码，多选用英文逗号分隔：01 自驾旅游 02 看病就医 03 探亲访友 04 学习培训 05 公务差旅 06 其它
 jjmdmc = "" # 与 jjmd 一一对应的名称，同样用英文逗号分隔
 area = "" # 目的地区县名称，如 朝阳区

@@ -23,9 +23,9 @@
 
 申请体使用原记录提供的 `applyIdOld`、`vId`、`hpzl`、`hphm`、`jsrxm`、`jszh`，另传地址和经纬度（`xxdz`、`zjxxdz`、`sqdzgdjd`、`sqdzgdwd`、`sqdzbdjd`、`sqdzbdwd`）、是否在京（`sfzj`）、同行人（`txrxx`）、目的地区及事由（`jjdq`、`jjmd`、`jjmdmc`）、道路（`jjlk`、`jjlkmc`）、证件类型（`jjzzl`）和申请生效日期（`jjrq`）。源码将 `jjzzl` 的 `01` 映射为六环内、`02` 映射为六环外，默认六环外。真实业务数据应由本人确认，不能沿用作者示例地址或默认事由。
 
-## 与当前官方 H5 的差异
+## 与官方 H5 的差异
 
-2026-10-25 对照北京交警当前的进京证 H5（`https://jjz.jtgl.beijing.gov.cn:2443/H5_NewUC/`）公开脚本，并用本人凭证只读调用相关校验接口后确认：
+以下记录来自 2026-10-25 对北京交警进京证 H5（`https://jjz.jtgl.beijing.gov.cn:2443/H5_NewUC/`）公开脚本和相关校验接口的只读核对。其他核对日期见各条说明。
 
 - 申请体不再带 `applyIdOld`，也不发百度坐标 `sqdzbdjd`/`sqdzbdwd`。
 - 车辆字段取自查询结果里的车辆对象：`vId`、`hphm`、`hpzl`、`ylzsfkb`、`elzsfkb`、`ylzmc`、`elzmc`、`ylzqyms`、`elzqyms`、`cllx`。其中 `elzsfkb`/`ylzsfkb` 是服务端给出的"六环外/六环内当前可办"标志，选证页（`pagesSqbz/certype`）只据此决定能否选择，不要求同类型的历史证件，所以两类证可以直接互相切换；不可办时显示 `elzqyms`/`ylzqyms` 中的原因。2026-10-26 实测：持有生效中的六环外证时办理六环内证，审核通过后查询结果只返回六环内证，不再返回原六环外证。
@@ -48,7 +48,7 @@
 - [业务首页脚本](https://jjz.jtgl.beijing.gov.cn:2443/H5_NewUC/static/js/pages-bzzx-bzzx.f2a22f75.js)解码交换响应，取 `data.accessToken` 作为后续请求头 `Authorization`。认证 URL 中的 token、SSP 自身的登录态和该业务凭证不能互换。
 - 程序以新业务凭证只读查询配置目标车辆后，才输出 `business_login_verified`。`login` 只把凭证保留在内存；`auth-set --login` 在车辆核验成功后直接以 600 权限原子保存，不读取或复制已有凭证。未知落地页、缺失票据、交换失败或车辆不匹配均停止并保留原凭证。
 
-手机号登录通过 Python 标准库调用系统的 `openssl` 命令完成官方 RSA 加密，不依赖额外 Python 加密库。密码登录可从私有文件 `secrets/login.toml` 读取手机号和密码。图形验证码在当前解释器能导入 `ddddocr` 时直接使用它，否则使用项目 `.venv` 中的安装；两者都没有时尝试 `tesseract`，仍无可用结果时由本人输入。程序不绕过实名验证、不自动重试已发出的短信，也没有自动刷新或无人值守重新登录协议。
+手机号登录通过 Python 标准库调用系统的 `openssl` 命令完成 RSA 加密。尚无经验证的业务凭证刷新协议。开启自动重登后，程序会用本机保存的登录信息重新执行一次密码登录，再核验目标车辆。验证码识别和交互限制见[登录说明](login-usage.md#无人值守自动重新登录)。
 
 作者在 [issue #13 的说明](https://github.com/bihongfly/jinjingzheng/issues/13#issuecomment-3722585683)（2026-01-08）明确：京通登录返回的 token 不是续签使用的 AUTH，需要从上述办理请求的 `Authorization` 请求头获得。通用京通登录成功不能作为续签凭证有效的证据。
 
@@ -62,9 +62,9 @@ README 曾声称测试中 AUTH 不失效，但作者在 [issue #2](https://githu
 - 对已取消、审核失败直接重办，没有区分业务拒绝原因，也没有重复提交保护。
 - 网络请求没有超时，异常处理、失败通知不完整；没有互斥锁或持久化提交记录。
 - 提交响应成功后就使用“续签成功”措辞，未区分已受理、审核中、审核通过；后续查询固定索引也可能再次异常。
-- 尚未合并的 [PR #16](https://github.com/bihongfly/jinjingzheng/pull/16)（2026-10-16）专门修复无证数组/null、`yxqz` 缺失、请求超时和异常通知，印证这些是当前 main 的实际缺口。
+- 研究时的 [PR #16](https://github.com/bihongfly/jinjingzheng/pull/16)（2026-10-16）涉及无证数组/null、`yxqz` 缺失、请求超时和异常通知。
 
-新程序应明确选择车辆和类型，根据最新可解释的状态判断办理窗口；提交前持久化意图，提交超时后先查结果，避免盲目重发。业务规则另以当前官方说明为准，不能直接沿用脚本中全部状态分支。
+本项目按车辆和证件类型判断办理窗口，提交前持久化意图，超时后先查结果。没有任何证件记录时要求先在 App 首办。仅缺目标类型记录时按类型切换处理。具体行为见[提交核验](troubleshooting.md#提交核验)。
 
 ## 许可与验证范围
 
@@ -72,4 +72,4 @@ README 曾声称测试中 AUTH 不失效，但作者在 [issue #2](https://githu
 
 参考项目部分仅为公开内容的只读研究。与官方 H5 的对照用到了本人凭证，但只调用了查询、字典和提交前校验接口；凭证寿命未实测。未调用提交接口，未提交任何进京证申请。
 
-当前生产回调和 2443 业务源均通过正常 TLS 检查；另一个回调主机 `bjjj.jtgl.beijing.gov.cn` 的证书已过期，不代表当前生产入口不可用。手机号登录各环节的在线验证情况见 [办理凭证获取与核验](login-usage.md#验证范围与故障处理)，此处不再重复。
+研究时生产回调和 2443 业务源均通过正常 TLS 检查。手机号登录各环节的在线验证情况见[办理凭证获取与核验](login-usage.md#验证范围与故障处理)。检查当前入口可用性可运行 `python3 -m jjz login-check`。

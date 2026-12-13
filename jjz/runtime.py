@@ -157,7 +157,8 @@ def execute(settings, permit: str, now: datetime | None = None, submit=False, cl
             return {**result, "action": "preview", "server_checks": "passed",
                     "reason": decision.reason + "；本次只预览"}
         if not settings.submission_enabled:
-            return {**result, "action": "blocked", "reason": "配置尚未开启 submission_enabled"}
+            return {**result, "action": "blocked", "server_checks": "passed",
+                    "reason": "配置尚未开启 submission_enabled"}
         key = journal.begin(settings.plate, permit, decision.apply_date.isoformat())
         try:
             client.submit(payload)

@@ -135,7 +135,7 @@ class WizardTests(unittest.TestCase):
         self.login = Mock(return_value={"action": "business_login_verified"})
         self.preview = Mock(return_value={"action": "wait", "reason": "未到续办日"})
 
-    def wizard(self, lines, secrets=(), states=(), lark=None):
+    def wizard(self, lines, secrets=(), states=(), lark=None, platform="linux"):
         """Answer the prompts in order; running out of answers is an end of input."""
         lines, secrets = list(lines), list(secrets)
 
@@ -152,7 +152,7 @@ class WizardTests(unittest.TestCase):
         errors = StringIO()
         with patch("jjz.wizard.ApiClient", return_value=self.client), \
                 patch("jjz.wizard.interactive_login", self.login), patch("jjz.wizard.execute", self.preview), \
-                patch("jjz.wizard.shutil.which", return_value=lark), patch("sys.platform", "linux"), \
+                patch("jjz.wizard.shutil.which", return_value=lark), patch("sys.platform", platform), \
                 redirect_stderr(errors):
             try:
                 return run_wizard(load_config(self.config), read=read, secret=secret)
@@ -163,7 +163,7 @@ class WizardTests(unittest.TestCase):
     def test_first_deployment_logs_in_then_sets_up_each_picked_vehicle(self):
         expired = ApiError("凭证失效", auth_expired=True)
         result = self.wizard(
-            ["y", "1 2", *TEMPLATE, "2", "7", "07:00", "", "y", *SAME_TEMPLATE, "1", "", "n"],
+            ["y", "1 2", *TEMPLATE, "2", "7", "07:00", "", "y", *SAME_TEMPLATE, "1", "", ""],
             secrets=[PHONE, PASSWORD], states=[expired, fixtures.state(PLATE, OTHER)])
         self.login.assert_called_once()
         self.assertEqual(self.login.call_args.args[1:], ("password",))
@@ -188,6 +188,7 @@ class WizardTests(unittest.TestCase):
         self.assertIn("OnCalendar=*-*-* 08:10:00\n", (self.root / "data/car2/jjz-renew-config-car2.timer")
                       .read_text(encoding="utf-8"))
         self.assertIn('"--submit"', (self.root / "data/jjz-renew-config.service").read_text(encoding="utf-8"))
+        self.assertNotIn('"--submit"', (self.root / "data/car2/jjz-renew-config-car2.service").read_text(encoding="utf-8"))
         self.assertEqual([(v["config"], v["vehicle"], v["submission"], v["preview"], v["label"])
                           for v in result["vehicles"]],
                          [("config.toml", "冀A***01", True, "wait", "jjz-renew-config"),
@@ -203,8 +204,53 @@ class WizardTests(unittest.TestCase):
         self.assertFalse(result["auto_relogin"])
         self.assertIn("未保存密码", self.said)
         settings = load_config(self.config)
-        # A first setup submits unless the owner says no.
-        self.assertEqual((settings.plate, settings.submission_enabled), (PLATE, True))
+        self.assertEqual(settings.plate, PLATE)
+
+    def test_enter_on_a_new_vehicle_only_schedules_previews(self):
+        result = self.wizard(["", "", *TEMPLATE, "", "", ""], states=self.one_vehicle())
+        settings = load_config(self.config)
+        self.assertTrue(settings.auto_renew)
+        self.assertFalse(settings.submission_enabled)
+        self.assertFalse(result["vehicles"][0]["submission"])
+        self.assertNotIn("--submit", self.unit("service"))
+        self.assertIn("直接回车仅预演", self.said)
+
+    def test_enter_keeps_an_existing_vehicles_explicit_opt_in(self):
+        self.wizard(["", "", *TEMPLATE, "", "", "y"], states=self.one_vehicle())
+        result = self.wizard(["", "", *SAME_TEMPLATE, "", "", ""], states=self.one_vehicle())
+        self.assertTrue(load_config(self.config).submission_enabled)
+        self.assertTrue(result["vehicles"][0]["submission"])
+        self.assertIn('"--submit"', self.unit("service"))
+        self.assertIn("直接回车将允许定时任务", self.said)
+
+    def test_failed_preview_is_distinct_from_saving_the_schedule(self):
+        for action in ("blocked", "error"):
+            with self.subTest(action=action):
+                self.preview.return_value = {"action": action, "reason": "合成原因"}
+                result = self.wizard(["", "", *TEMPLATE, "", "", "n"], states=self.one_vehicle())
+                self.assertIn("预演未通过", self.said)
+                self.assertIn("合成原因", self.said)
+                self.assertIn("一键部署运行时，脚本会停用这辆车的任务", self.said)
+                # The load commands come only after the advice to look into the failure first.
+                warning = self.said.index("查明原因前请勿加载。排查后按以下命令加载")
+                self.assertLess(warning, self.said.index("systemctl --user link"))
+                self.assertEqual(result["vehicles"][0]["preview"], action)
+                self.assertFalse(result["vehicles"][0]["loaded"])
+
+    def test_mac_failed_preview_warns_before_loading_without_linux_advice(self):
+        for action in ("blocked", "error"):
+            with self.subTest(action=action):
+                self.preview.return_value = {"action": action, "reason": "合成原因"}
+                result = self.wizard(["", "", *TEMPLATE, "", "", ""], states=self.one_vehicle(), platform="darwin")
+                job = result["vehicles"][0]
+                self.assertEqual(job["scheduler"], "launchd")
+                self.assertTrue(Path(job["path"]).is_file())
+                self.assertFalse(job["loaded"])
+                self.assertIn("预演未通过", self.said)
+                warning = self.said.index("查明原因前请勿加载。排查后按以下命令加载")
+                self.assertLess(warning, self.said.index("launchctl bootstrap"))
+                self.assertNotIn("Linux", self.said)
+                self.assertNotIn("一键部署", self.said)
 
     def one_vehicle(self):
         return [fixtures.state(PLATE), fixtures.state(PLATE)]

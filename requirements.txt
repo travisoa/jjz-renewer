@@ -2,7 +2,7 @@
 # 本文件列可选的图形验证码识别依赖，须装进与运行解释器同版本的项目 .venv；可选的飞书 CLI 见文末：
 #   /opt/homebrew/opt/python@3.14/bin/python3.14 -m venv .venv
 #   .venv/bin/python -m pip install -r requirements.txt
-# 未安装时，登录改为由本人输入图形验证码。环境说明见 README「运行环境」。
+# 无可用识别结果时，交互登录由本人输入图形验证码，自动重新登录停止。环境说明见 README「运行环境」。
 # 识别库在自动重新登录时与密码同一进程运行，所以连同间接依赖全部固定版本；升级时整组核对后再改。
 ddddocr==1.6.1 # 已在 Python 3.14 上用于真实登录
 pillow==13.0.0 # 验证码预处理，直接由 jjz/captcha_ocr.py 导入
@@ -16,4 +16,4 @@ protobuf==7.36.2
 
 # 可选：系统定时任务的飞书通知（run --notify）用飞书 CLI lark-cli。它是 npm 包，pip 装不了，需另行安装：
 #   npm install -g @larksuite/cli@1.0.98
-# 装好后按 README「飞书通知」绑定机器人。程序通过命令行调用它，不需要任何 Python 包。
+# 装好后按 docs/notification.md「本机准备」绑定机器人。程序通过命令行调用它，不需要任何 Python 包。

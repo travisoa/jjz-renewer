@@ -1,52 +1,40 @@
 # 办理凭证获取与核验
 
-续办使用的是进京证业务 `Authorization`。京通统一认证票据、北京交警 App 的 SSP 登录态和业务凭证分别处理，只有目标车辆查询成功后才认定业务登录已验证。
+[返回 README](../README.md) · [配置向导](deployment.md#配置向导) · [凭证排错](troubleshooting.md#车辆与凭证)
+
+续办使用进京证业务 `Authorization`。京通统一认证票据、北京交警 App 的 SSP 登录态和业务凭证各有用途，不能互换。本人在交互式终端登录，切勿把手机号、密码、验证码或凭证放入聊天和命令参数。
 
 ## 手机号登录
 
-在项目根目录运行，要求 Python 3.11+ 和可用的 `openssl` 命令，详见 [README 运行环境](../README.md#运行环境)。先在 `config.toml` 填好本人车牌，并核对 `api.base_url` 为官方进京证服务源。业务交换使用 `https://jjz.jtgl.beijing.gov.cn:2443`；车辆查询使用配置中的官方 443 或 2443 服务源。
+在项目根目录运行，要求 Python 3.11+ 和可用的 `openssl` 命令，详见[运行环境](../README.md#运行环境)。先用 `python3 -m jjz init` 补建配置。使用 `login` 或 `auth-set --login` 时先在 `config.toml` 填好本人车牌。使用 `setup` 时可在登录后选车。
 
-```sh
-# 公开入口和 TLS 预检，不需要账号，也不发送短信
-python3 -m jjz login-check
+按需选择一条命令。除 `login-check` 外，操作其他配置时可在子命令前加 `--config config-car2.toml`。
 
-# 本人交互登录并只读查询目标车辆，凭证仅保留在内存
-python3 -m jjz login --method sms
-python3 -m jjz login --method password
+| 目的 | 命令 | 核验与写入 |
+| --- | --- | --- |
+| 仅检查公开登录入口和证书 | `python3 -m jjz login-check` | 无需账号，不发短信，不验证业务凭证 |
+| 仅验证登录 | `python3 -m jjz login --method password` | 查询目标车辆，凭证只保留在内存 |
+| 密码登录并保存 | `python3 -m jjz auth-set --login --method password` | 核验目标车辆后保存凭证 |
+| 短信登录并保存 | `python3 -m jjz auth-set --login --method sms` | 同上。仅验证时使用 `login --method sms` |
+| 登录后选择车辆、配置定时任务 | `python3 -m jjz setup` | 先核验账号车辆列表并保存凭证，再选车、写配置和调度文件 |
 
-# 本人交互登录、核对目标车辆后直接保存业务凭证
-python3 -m jjz auth-set --login --method sms
-python3 -m jjz auth-set --login --method password
-```
+程序检查统一认证入口、SSP 回调和业务页的 HTTPS 状态，并显示登录协议地址。使用本项目即视为本人已阅读并同意官方登录协议。业务交换使用 `https://jjz.jtgl.beijing.gov.cn:2443`。车辆查询的 `api.base_url` 使用示例中的官方源或上述 2443 源。
 
-需要供续办使用时，选择一条 `auth-set --login` 命令即可。只希望验证登录时，选择 `login` 命令。使用本项目即视为同意官方登录协议，程序不再询问 `yes`。手机号和密码写在私有文件 `secrets/login.toml` 中，只有 `login`、`auth-set --login` 和凭证失效时的自动重新登录会读取它，其余时候 `status`、`run` 和定时任务都不加载；没有该文件或两项留空时，在终端输入，输入内容显示为 `*`。图形验证码由 OCR 在进程内识别并填入，识别失败或连续三次未通过时再由本人输入。短信验证码仍由本人输入。这些值都不通过命令参数传入。
+- 交互输入显示为 `*`。图形验证码优先使用当前解释器或同版本项目 `.venv` 中的 `ddddocr`，无可用结果时尝试 `tesseract`。未识别或连续三次被判错时由本人输入。无图形界面且图片未能打开时，终端会提示临时文件路径。
+- 短信登录通过图形验证后发送一次短信，验证码由本人输入。已发出的短信不会自动重发。
+- `login` 和 `auth-set --login` 验证成功后输出 `business_login_verified`。后者的 `credential_saved` 为 `true`，并把其他车辆新建的配置列在 `configs_created`，见[多辆车](../README.md#多辆车)。核验失败时不覆盖已有凭证。
+- 保存后用 `python3 -m jjz status` 核对车辆和证件。登录本身不提交申请，代理不得查看或代填验证码。
 
-操作流程：
+## 私有文件
 
-1. 程序检查官方统一认证入口、新版 SSP 回调和进京证业务页的 HTTPS 状态。
-2. 程序显示官方登录协议地址，按已阅读并同意直接继续。`secrets/login.toml` 已填写 `phone` 和 `password` 时密码登录自动使用这两项；未配置时在终端输入手机号和密码，输入内容显示为 `*`。
-3. 程序获取图形验证码后，优先用已安装的 `ddddocr` 识别，没有该库时再尝试 `tesseract`。得到 4 到 6 位字母或数字就直接填入。未识别、或官方连续三次拒绝时，才打开图片并由本人输入。短信方式在图形验证码通过后只发送一次登录短信，再由本人输入收到的验证码。
-4. 程序沿官方实际返回的回调处理业务票据，取得业务 `Authorization` 后，只读查询配置中的目标车辆。
-5. 核对成功输出 `action: business_login_verified`、`business_auth_verified: true`。`login` 的 `credential_saved` 为 `false`；`auth-set --login` 在核验成功后直接以 600 权限原子保存，`credential_saved` 为 `true`；随后为账号下还没有配置的车生成配置，新文件名列在 `configs_created`，见 [README 多辆车](../README.md#多辆车)。自动重新登录不生成配置。
+| 文件 | 用途 | 由哪些操作读取 |
+| --- | --- | --- |
+| `secrets/authorization.txt` | 业务凭证，路径由 `api.auth_file` 指定 | 在线查询、办理和本地检查，向导也会检查现有凭证能否使用 |
+| `secrets/login.toml` | 可选的手机号与密码，路径由 `api.login_file` 指定 | `login`、`auth-set --login`、`setup`、自动重登，以及开启自动重登时的 `doctor` |
 
-`python3 -m jjz init` 会按 [jjz/login.example.toml](../jjz/login.example.toml) 创建 600 权限的 `secrets/login.toml`；手动创建时须 `chmod 600 secrets/login.toml`，否则程序拒绝读取。`config.toml` 中不能再有 `[login]` 节，否则所有命令都会报错停止。路径可由 `config.toml` 的 `api.login_file` 修改。格式如下：
+按[示例](../jjz/login.example.toml)填写 `[login]` 表。手机号与密码不得放入车辆配置。文件缺失或两项留空时，交互登录会提示本人输入。仅填写手机号时可用短信登录，直接使用密码登录还需填写密码。手工创建的私有文件请设为 `600` 权限。
 
-```toml
-[login]
-phone = ""
-password = ""
-```
-
-保存之前不读取或复制已有凭证文件。证书失败、实名认证等级不足、未知落地页、缺失票据、交换被拒或车辆不匹配时，程序停止并保留已有凭证。密码、验证码、统一认证 Cookie 和跳转票据不进入命令参数、日志或最终 JSON；验证码图片使用私有临时目录，用后清理。代理不得读取 `secrets/` 下的文件，也不得代填验证码。
-
-保存完成后，可运行：
-
-```sh
-python3 -m jjz status
-python3 -m jjz plan
-```
-
-登录命令不提交办理申请、不改变提交开关，也不加载定时任务。识别库按 [requirements.txt](../requirements.txt) 安装在与运行解释器同版本的项目 `.venv` 中，`python3 -m jjz` 会自动使用这份安装。没有该环境或版本不一致时，交互登录改为本人输入。程序不绕过实名验证，不自动重试已发出的短信，也没有凭证刷新。
+程序保存业务凭证时使用权限为 `600` 的文件原子替换。密码、验证码、认证 Cookie 和跳转票据不进入最终 JSON。代理不得读取或复制这些文件的内容。
 
 ## 无人值守自动重新登录
 
@@ -55,7 +43,7 @@ python3 -m jjz plan
 1. 用密码登录一次，图形验证码只由本机识别，最多换 3 张；识别不出或连续被判错就停止，从不等人输入，也不打开图片。
 2. 账号、密码、实名等级等错误不重试，避免反复登录。
 3. 新凭证查询目标车辆核验成功后以 600 权限保存，再把原命令重新执行一次，输出带 `relogin: succeeded`。
-4. 任一步失败时输出 `action: error`、`category: auth_expired`、`relogin: failed` 和原因，原凭证保持不变。
+4. 自动登录过程失败时输出 `action: error`、`category: auth_expired`、`relogin: failed` 和原因，原凭证保持不变。
 
 `run` 只在提交前的查询和校验阶段遇到凭证失效时重新执行，此时还没有写入提交记录；提交请求本身被拒绝时按 `rejected` 处理，不会重登后重发。每次命令最多自动登录一次，调度间隔较短时持续失败会在每次运行各尝试一次，收到失败通知后请及时处理。几份配置共用同一凭证文件时，自动重新登录依次进行：后到的最多等 2 分钟，期间其他配置已保存新凭证就直接使用（`relogin: shared`），等待超时按失败处理。
 
@@ -68,7 +56,7 @@ python3 -m jjz auth-set
 python3 -m jjz status
 ```
 
-`auth-set` 输入凭证时显示为 `*`，并以 600 权限原子保存。凭证只留在本人设备上，不发到聊天、代码仓库或其他人。
+手工输入显示为 `*`。`auth-set` 只检查格式后保存，会替换原业务凭证，不会先向服务端核验车辆。请务必查看随后 `status` 的查询结果。
 
 ## 验证范围与故障处理
 
@@ -83,4 +71,4 @@ python3 -m jjz status
 | 凭证有效期和刷新 | 有效期未实测；没有经验证的刷新协议 |
 | 无人值守自动重新登录 | 复用上面已验证的密码登录流程；自动触发路径只有离线测试，尚未遇到真实的凭证失效 |
 
-真实流程若出现程序未识别的回调页、额外验证或新的响应结构，应停止并核对该次官方流程，不将通用登录 token 直接当作业务凭证。实名核验需本人在官方 App 完成。`status` 提示凭证失效（开启自动重新登录时还带 `relogin: failed`）时，由本人重新运行 `auth-set --login` 或从本人 App 查询请求取得凭证后运行 `auth-set`。
+真实流程若出现程序未识别的回调页、额外验证或新的响应结构，应停止并核对该次官方流程，不将通用登录 token 直接当作业务凭证。实名核验需本人在官方 App 完成。`status` 提示凭证失效且未能自动恢复时，由本人重新运行 `auth-set --login` 或从本人 App 查询请求取得凭证后运行 `auth-set`。

@@ -124,7 +124,7 @@ main() {
     case $pick in
       0) ;;
       1) install_ocr || echo "验证码识别安装失败，登录时需要自行识别验证码" >&2 ;;
-      2) install_feishu || echo "飞书 CLI 安装失败，可稍后按 README「飞书通知」手动安装" >&2 ;;
+      2) install_feishu || echo "飞书 CLI 安装失败，可稍后按 docs/notification.md「本机准备」手动安装" >&2 ;;
       3) install_packages "$([[ $pm == apt ]] && echo tesseract-ocr || echo tesseract)" || echo "tesseract 安装失败" >&2 ;;
       *) echo "忽略无效编号：$pick" >&2 ;;
     esac
@@ -138,21 +138,30 @@ main() {
   "$py" -c '
 import json, sys
 for vehicle in json.loads(sys.argv[1])["vehicles"]:
-    print(vehicle["label"], vehicle["service"], vehicle["path"], sep="\t")
-' "$result" | while IFS=$'\t' read -r unit service timer; do
-    # disable 同时撤销 link，再按新生成的单元重新启用。
+    ready = "yes" if vehicle["preview"] in ("wait", "preview") else "no"
+    print(vehicle["label"], vehicle["service"], vehicle["path"], ready, sep="\t")
+' "$result" | while IFS=$'\t' read -r unit service timer ready; do
+    # disable 同时撤销 link，再按新生成的单元重新启用。预演未通过的车只停用，排查后由本人加载。
     systemctl --user disable --now "$unit.timer" "$unit.service" >/dev/null 2>&1 || true
+    [[ $ready == yes ]] || continue
     systemctl --user --quiet link "$service"
     systemctl --user --quiet enable --now "$timer"
   done
   "$py" -c '
 import json, sys
 days = "一二三四五六日"
+stopped = False
 for vehicle in json.loads(sys.argv[1])["vehicles"]:
     times = "、".join(("每周" + days[run["weekday"] - 1] if run["weekday"] else "每天") + " " + run["time"]
                      for run in vehicle["runs"])
-    mode = "到期自动提交" if vehicle["submission"] else "只校验不提交"
+    if vehicle["preview"] in ("wait", "preview"):
+        mode = "到期自动提交" if vehicle["submission"] else "只校验不提交"
+    else:
+        stopped = True
+        mode = "预演未通过，未启用：" + (vehicle["reason"] or vehicle["preview"])
     print("  " + vehicle["vehicle"] + "：" + times + "，" + mode)
+if stopped:
+    print("  排查原因后，按 docs/deployment.md「Linux」一节加载未启用的任务。")
 ' "$result"
   user=${USER:-$(id -un)}
   if [[ $(loginctl show-user "$user" -p Linger --value 2>/dev/null || true) == yes ]]; then

@@ -179,7 +179,9 @@ class RuntimeTests(unittest.TestCase):
     def test_submission_requires_switch(self):
         self.settings.submission_enabled = False
         client = FakeClient([response(record())])
-        self.assertEqual(execute(self.settings, "outside", NOW, True, client)["action"], "blocked")
+        result = execute(self.settings, "outside", NOW, True, client)
+        # Only the switch stopped it: the checks passed, so a card can say it is ready to submit.
+        self.assertEqual((result["action"], result["server_checks"]), ("blocked", "passed"))
         self.assertFalse(client.submissions)
 
     def test_ack_does_not_claim_approval_and_does_not_resubmit(self):

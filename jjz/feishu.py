@@ -15,16 +15,19 @@ from zoneinfo import ZoneInfo
 
 BEIJING = ZoneInfo("Asia/Shanghai")
 PERMITS = {"outside": "六环外证", "inside": "六环内证"}
+# 与 domain.PENDING 相同。卡片脚本只依赖本模块，不导入续办逻辑，测试核对两者一致。
+PENDING = {"审核中", "审核通过(待生效)"}
 # 结论类别 -> (header 主色, 标签文字, 标签色)
 STYLES = {
     "approved": ("green", "已通过", "green"),
     "pending": ("blue", "审核中", "yellow"),
     "idle": ("grey", "无需办理", "neutral"),
+    "status": ("grey", "已查询", "neutral"),
     "ready": ("orange", "待提交", "orange"),
     "blocked": ("orange", "需核对", "orange"),
     "failed": ("red", "异常", "red"),
 }
-ACTIONS = {"wait": "等待", "preview": "可办理", "blocked": "已拦下", "accepted": "已受理",
+ACTIONS = {"status": "已查询", "wait": "等待", "preview": "可办理", "blocked": "已拦下", "accepted": "已受理",
            "verified": "已确认申请", "approved": "已通过", "uncertain": "结果不明",
            "rejected": "被拒绝", "error": "出错"}
 NOT_SUBMITTED = {"ready": "提交开关未开", "idle": "无需提交", "pending": "已有申请",
@@ -61,9 +64,12 @@ def day(value, today):
     return parsed.strftime("%m-%d") if parsed.year == today.year else parsed.isoformat()
 
 
-def latest(status, permit):
+def latest(status, permit, apply_date=None):
+    """未决申请可能还没有起始日期。核验本次提交时只取同一生效日的记录。"""
     records = [r for r in (status or {}).get("records") or [] if r.get("permit") == permit]
-    return max(records, key=lambda r: r.get("start") or "", default=None)
+    if apply_date:
+        records = [r for r in records if r.get("start") == apply_date]
+    return max(records, key=lambda r: (r.get("status") in PENDING, r.get("start") or ""), default=None)
 
 
 def period(record, today):
@@ -79,25 +85,37 @@ def conclude(mode, status, run, submit, permit, today):
     name = PERMITS[permit]
     final = submit or run or status or {}
     action, reason = final.get("action"), reason_of(final)
-    apply_date = day(final.get("apply_date") or (run or {}).get("apply_date"), today)
-    record = latest(status, permit)
+    target = final.get("apply_date") or (run or {}).get("apply_date")
+    apply_date = day(target, today)
+    record = latest(status, permit, target)
     state = str((record or {}).get("status") or "")
-    if any((r or {}).get("category") == "auth_expired" for r in (status, run, submit)):
+    if final.get("category") == "auth_expired":
         headline = "凭证已失效，本次未办理" if mode == "apply" else "凭证已失效，本次未能检查"
         return "failed", headline, "凭证已失效，请在终端运行 auth-set --login 重新登录。"
-    if action == "approved" or (action == "wait" and "待生效" in reason and state.startswith("审核通过")):
+    if action == "status":
+        return "status", f"已查询证件状态，{name}{state or '无记录'}", "本次仅查询证件状态，未执行办理校验。"
+    # 任一类型有未决申请都会返回 wait，不能用通用的等待原因推断目标证件的状态。
+    if action == "approved" or (action == "wait" and state == "审核通过(待生效)"):
         if record and state.startswith("审核通过"):
-            return "approved", f"{name}已审核通过，{period(record, today)}", DEFAULT_TIP
-        return "approved", f"{name}已审核通过，{apply_date or '有效期待核对'} 起生效", DEFAULT_TIP
-    if action in ("accepted", "verified") or (action == "wait" and "审核中或待生效" in reason):
-        start = day((record or {}).get("start"), today) or apply_date
+            dates = period(record, today) if day(record.get("start"), today) else "有效期待核对"
+        else:
+            dates = f"{apply_date} 起生效" if apply_date else "有效期待核对"
+        return "approved", f"{name}已审核通过，{dates}", DEFAULT_TIP
+    if action in ("accepted", "verified") or (action == "wait" and state == "审核中"):
+        start = apply_date or (day(record.get("start"), today) if action == "wait" else None)
         headline = f"已提交 {start} 起的{name}申请，等待审核" if start else f"{name}申请已提交，等待审核"
         return "pending", headline, DEFAULT_TIP
     if action == "wait":
+        other = "inside" if permit == "outside" else "outside"
+        other_state = (latest(status, other) or {}).get("status")
+        if other_state in PENDING:
+            label = "审核中" if other_state == "审核中" else "待生效"
+            return "idle", f"{PERMITS[other]}{label}，{name}暂不办理", DEFAULT_TIP
         return "idle", f"暂不需要办理{name}", f"{reason or '暂不需要办理'}。"
-    if action == "preview":
+    # 只差提交开关时，run --submit 返回 blocked 并带 server_checks = passed，与预演可办同样处理。
+    if action == "preview" or (action == "blocked" and final.get("server_checks") == "passed"):
         if mode == "check":
-            return "ready", f"{name}尚未提交，现在仍可办理", "办理任务未提交成功，现在仍可办理，请本人决定是否办理。"
+            return "ready", f"{name}当前可办理，本次未提交", "本次仅检查，请本人决定是否办理。"
         return "ready", f"已可办理 {apply_date} 起的{name}，提交开关未开", "已可办理，提交开关未开，请本人决定是否办理。"
     if action == "blocked":
         tip = f"已被拦下：{reason}" + ("" if "App" in reason else "，请到 App 核对")
@@ -107,6 +125,8 @@ def conclude(mode, status, run, submit, permit, today):
     if action == "rejected":
         return "failed", "服务端拒绝了申请", "服务端拒绝了申请，请到 App 查看原因。"
     reason = reason or "结果未知"
+    if not (run or submit):
+        return "failed", f"查询失败：{reason}", f"未能查询证件状态：{reason}，请稍后重试或到 App 查看。"
     return "failed", f"办理出错：{reason}", f"程序出错：{reason}，请到 App 核对办理情况。"
 
 
@@ -114,10 +134,10 @@ def permit_cell(status, submit, permit, primary, today):
     """返回证件列的 (状态, 日期)；刚提交但查询里还没有新记录时，主证按提交结果显示。"""
     if not isinstance((status or {}).get("records"), list):
         return "未查询到", "—"
-    record = latest(status, permit)
     apply_date = (submit or {}).get("apply_date")
-    if primary and submit and submit.get("action") in ("accepted", "verified", "approved") \
-            and (not record or record.get("start") != apply_date):
+    submitted = primary and submit and submit.get("action") in ("accepted", "verified", "approved")
+    record = latest(status, permit, apply_date if submitted else None)
+    if submitted and not record:
         label = {"accepted": "已受理", "verified": "审核中", "approved": "审核通过"}[submit["action"]]
         return label, f"{day(apply_date, today) or '—'} 起"
     if not record:
@@ -141,8 +161,7 @@ def facts(mode, kind, status, run, submit, permit, now):
     mark = lambda value: "可办" if value else "不可办"
     result = " · ".join(x for x in (ACTIONS.get(final.get("action"), ""), reason_of(final)) if x) or "—"
     if final.get("action") == "wait" and kind == "approved":
-        state = str((latest(status, permit) or {}).get("status") or "")
-        result = "已通过 · " + ("新证待生效" if "待生效" in state else "新证生效中")
+        result = "已通过 · 新证待生效"
     elif final.get("action") == "wait" and kind == "pending":
         result = "审核中 · 等待审批结果"
     relogin = next((r["relogin"] for r in (submit, run, status) if r and r.get("relogin")), None)

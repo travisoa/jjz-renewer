@@ -69,7 +69,7 @@ def parser():
     sub = root.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="按示例补建 config.toml 和 secrets/login.toml，不覆盖已有文件")
     sub.add_parser("doctor", help="本地检查，不发起网络请求")
-    sub.add_parser("setup", help="本人在交互式终端按提示登录、选择车辆、填写申请模板和办理方式，敏感输入显示为 *")
+    sub.add_parser("setup", help="交互登录、选车、配置外证模板和提交开关，写入定时任务文件但不加载")
     auth_set = sub.add_parser("auth-set", help="本人在本机交互输入或手机号登录并保存业务凭证")
     auth_set.add_argument("--login", action="store_true", help="通过本人手机号登录并验证业务凭证")
     auth_set.add_argument("--method", choices=["password", "sms"], default="password")
@@ -80,13 +80,14 @@ def parser():
     vehicles = sub.add_parser("vehicles", help="列出账号下绑定的车辆及对应配置（输出已脱敏）")
     vehicles.add_argument("--create", action="store_true", help="为还没有配置的车辆生成配置，不改动已有文件")
     preview = sub.add_parser("plan", help="只读查询并给出续办计划")
-    preview.add_argument("--permit", choices=["outside", "inside"])
+    permit_help = "证件类型。省略时使用配置中的 vehicle.default_permit"
+    preview.add_argument("--permit", choices=["outside", "inside"], help=permit_help)
     preview.add_argument("--fixture", type=Path, help="使用本地响应样本，不联网")
     preview.add_argument("--at", help="仅离线样本可指定模拟时间（ISO 8601）")
     run = sub.add_parser("run", help="查询并执行一次；默认仅预览")
-    run.add_argument("--permit", choices=["outside", "inside"])
-    run.add_argument("--submit", action="store_true", help="按配置实际提交符合条件的续办")
-    run.add_argument("--scheduled", action="store_true", help="定时任务使用：按需办理（auto_renew = false）的车直接跳过")
+    run.add_argument("--permit", choices=["outside", "inside"], help=permit_help)
+    run.add_argument("--submit", action="store_true", help="校验通过且 submission_enabled = true 时实际提交")
+    run.add_argument("--scheduled", action="store_true", help="跳过按需车辆。定时外证任务另需指定 --permit outside")
     run.add_argument("--notify", action="store_true",
                      help="系统定时任务使用：结果需要本人处理时，用 lark-cli 机器人私信飞书卡片")
     sub.add_parser("history", help="查看本地脱敏提交记录")
@@ -99,7 +100,7 @@ def parser():
                          help="改为每周这天办理一次（1 为周一，7 为周日），之后再检查一次兼作重试")
     service.add_argument("--time", help="运行时间 HH:MM，以本机本地时间为准；默认是 earliest_time 后 10 分钟")
     service.add_argument("--check-after", type=int, default=60,
-                         help="每周办理后隔多少分钟检查，默认 60")
+                         help="每周任务第二次运行的间隔，10 到 1440 分钟，默认 60。两次使用同一提交设置")
     service.add_argument("--submit", action="store_true", help="生成实际提交任务；仍受配置开关约束")
     service.add_argument("--notify", action="store_true", help="结果需要本人处理时发飞书通知，见 run --notify")
     return root
@@ -202,7 +203,7 @@ def render_schedule(settings, args, *, replace=False):
             raise ConfigError("--notify 需要先在配置的 [notify] 填写 feishu_open_id")
         lark, node = shutil.which("lark-cli"), shutil.which("node")
         if not lark:
-            raise ConfigError("--notify 需要本机已安装并配置 lark-cli，见 README「飞书通知」")
+            raise ConfigError("--notify 需要本机已安装并配置 lark-cli，见 docs/notification.md「本机准备」")
         # launchd and systemd start jobs with a bare PATH, and lark-cli is a Node script.
         folders = [str(Path(path).parent) for path in (lark, node) if path]
         environment["PATH"] = ":".join(dict.fromkeys([*folders, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))

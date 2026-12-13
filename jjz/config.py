@@ -92,7 +92,7 @@ class Settings:
         return value
 
     def read_login(self) -> tuple[str, str]:
-        """Read the private phone/password pair; only login commands and auto_relogin call this."""
+        """Read the private phone/password pair for login, setup or the auto_relogin check."""
         if self.login_file is None:
             return "", ""
         try:

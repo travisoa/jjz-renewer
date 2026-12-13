@@ -5,7 +5,7 @@ description: 进京证办理状态的飞书消息卡片规范。给本人私信�
 
 # 进京证办理状态飞书卡片
 
-本项目的办理和检查结果，用飞书机器人私信本人时，一律按本规范生成卡片。命令都在项目根目录运行。
+按 [AGENTS.md](../../../AGENTS.md) 确定任务权限。用户要求飞书私信时，默认通过机器人发送卡片。所有命令在项目根目录运行。
 
 - 一辆车一张卡片；多辆车分别生成、分别发送。
 - 卡片只展示结果：不加按钮、表单和回调，不发 post 富文本（`--markdown`）。
@@ -14,23 +14,30 @@ description: 进京证办理状态的飞书消息卡片规范。给本人私信�
 
 ## 生成
 
-1. 把每条 jjz 命令的输出存到临时目录（`$TMP` 指你的临时目录）。退出码为 2 时也照常保存输出。
+1. 复用本次任务的脱敏输出。一车一个私有临时目录，退出码为 2 时也保留 JSON。以下是定时外证检查的示例，手动任务不加 `--scheduled`。已有结果时跳过相应查询。
+
    ```sh
-   jjz status > "$TMP/status.json"
-   jjz run --scheduled > "$TMP/run.json"
-   jjz run --submit --scheduled > "$TMP/submit.json"   # 只在本次确实提交时运行
+   CONFIG=config.toml
+   TMP=$(mktemp -d)
+   python3 -m jjz --config "$CONFIG" status > "$TMP/status.json"
    ```
-   本次提交过的话，提交后再运行一次 `jjz status > "$TMP/status.json"`，让证件列显示提交后的状态。
-2. 生成卡片：
+
+2. 仅查询证件或 `status` 失败时，只传 `--status`。需要预演或复查且查询成功时，再保存本次运行结果。
+
    ```sh
-   python3 .agents/skills/jjz-feishu-card/build_card.py --mode apply \
-     --status "$TMP/status.json" --run "$TMP/run.json" --submit "$TMP/submit.json" > "$TMP/card.json"
+   python3 -m jjz --config "$CONFIG" run --scheduled --permit outside > "$TMP/run.json"
    ```
-   - `--mode apply`：会提交的办理任务；`--mode check`：只检查、不提交的任务。
-   - `--submit`：只有本次提交过才传。
-   - `status` 已经失败（凭证失效、网络错误）、没有运行 `run` 时，只传 `--status`。
-   - `--permit inside`：本次办理的是六环内证时传；不传时取 `run` 输出里的 `permit`，再没有就按六环外证。
-   - `--title`：一次性任务需要别的标题时才传，例如 `--title "进京证状态复查"`。
+
+3. 是否提交由 [续办操作流程](../../../AGENTS.md#续办操作流程) 决定。禁止为生成卡片重复提交。实际提交过才将结果保存为 `submit.json` 并传入 `--submit`。若提交命令在发出申请前返回 `wait`、`blocked` 或 `error`，将它作为最终的 `--run`，不要标记为已提交。提交后允许查询时用同一配置更新 `status.json`，保留原提交结果。
+4. 按实际输出生成卡片。示例为只检查任务。
+
+   ```sh
+   python3 .agents/skills/jjz-feishu-card/build_card.py --mode check \
+     --status "$TMP/status.json" --run "$TMP/run.json" > "$TMP/card.json"
+   ```
+
+   - 纯查询省略 `--run`。办理任务选 `--mode apply`，实际提交过再加 `--submit "$TMP/submit.json"`。
+   - 办理内证时传 `--permit inside`。省略时取 `run` 的 `permit`，没有时按外证。一次性任务可用 `--title` 指定标题。
 
 ## 发送
 
@@ -41,7 +48,7 @@ lark-cli im +messages-send --as bot --user-id "$FEISHU_OWNER_OPEN_ID" --msg-type
   --idempotency-key "$KEY" --content "$(cat "$TMP/card.json")"
 ```
 
-- `KEY` 用 `<任务名>-<YYYYMMDD-HHMM>`，时间取北京时间。
+- `KEY` 用 `<任务简称>-<配置简称>-<YYYYMMDD-HHMM>`，时间取北京时间。同一任务中的车辆使用不同配置简称，不写车牌或接收人。
 - 返回 `"ok": true` 才算发送成功。失败时按报错处理后重发一次，`KEY` 末尾加 `-2`。
 - 仍然失败时改发纯文本：用同样的参数加 `--format text` 生成文本，再用 `lark-cli im +messages-send --as bot --user-id "$FEISHU_OWNER_OPEN_ID" --text "<文本>" --idempotency-key "$KEY-text"` 发送，并在汇报里说明卡片发送失败。
 
@@ -61,21 +68,22 @@ lark-cli im +messages-send --as bot --user-id "$FEISHU_OWNER_OPEN_ID" --msg-type
 
 | 结论 | 什么情况 | 标题栏 | 标签 |
 | --- | --- | --- | --- |
-| 已通过 | `approved`，或已有「审核通过」的待生效、生效中新证 | green | 「已通过」green |
-| 审核中 | `accepted`、`verified`，或已有审核中的申请 | blue | 「审核中」yellow |
-| 无需办理 | 其他 `wait`：未到续办日、内证仍有效、未到最早时间等 | grey | 「无需办理」neutral |
-| 待提交 | `preview`：已可办理但没有提交 | orange | 「待提交」orange |
-| 需核对 | `blocked` | orange | 「需核对」orange |
+| 已通过 | `approved`，或 `wait` 且目标证件有「审核通过(待生效)」记录 | green | 「已通过」green |
+| 审核中 | `accepted`、`verified`，或 `wait` 且目标证件有审核中记录 | blue | 「审核中」yellow |
+| 已查询 | 仅有成功的 `status` | grey | 「已查询」neutral |
+| 无需办理 | 其他 `wait`，包括仅另一类证件在审核中或待生效 | grey | 「无需办理」neutral |
+| 待提交 | `preview`，或带 `server_checks = passed` 的 `blocked`：已可办理，只因提交开关关闭没有提交 | orange | 「待提交」orange |
+| 需核对 | 其他 `blocked` | orange | 「需核对」orange |
 | 异常 | `uncertain`、`rejected`、`error`、凭证失效 | red | 「异常」red |
 
-只有审核通过才用绿色。已受理、审核中都不能算通过。
+以实际证件类型和状态判断颜色。另一类证件审核中或待生效时，摘要写明该类型，目标证件暂不办理。仅有通用等待原因时保留等待结论。不得用旧证的生效状态推断本次审核通过。
 
 ### 文案
 
 - **日期**：与当前同一年写 `MM-DD`，跨年写 `YYYY-MM-DD`，起止之间用「至」。没有结束日期写「`MM-DD` 起 · 结束日期待定」。
-- **一句话结论**：已通过写「六环外证已审核通过，`MM-DD` 至 `MM-DD`」；审核中写「已提交 `MM-DD` 起的六环外证申请，等待审核」；无需办理写「暂不需要办理六环外证」；需核对写「办理被拦下，本次未提交」；凭证失效写「凭证已失效，本次未办理」（检查任务写「本次未能检查」）。
-- **证件状态**：沿用 jjz 输出的状态原文，例如「审核通过(待生效)」。每类证只列开始日期最新的一条；没有记录时写「无记录」，日期写「—」；`status` 查询失败、拿不到记录时写「未查询到」。刚提交、查询里还没有新记录时，左列按提交结果写「已受理」「审核中」或「审核通过」，日期写「`MM-DD` 起」。
-- **办理结果**：「中文结果 · jjz 的 `reason`」，去掉末尾的「；本次只预览」和句号。`run` 返回 `wait` 但实际已有新证时，按新证写：审核通过写「已通过 · 新证待生效」或「已通过 · 新证生效中」，审核中写「审核中 · 等待审批结果」。
+- **一句话结论**：已通过写「六环外证已审核通过，`MM-DD` 至 `MM-DD`」；审核中写「已提交 `MM-DD` 起的六环外证申请，等待审核」；无需办理写「暂不需要办理六环外证」；需核对写「办理被拦下，本次未提交」；凭证失效写「凭证已失效，本次未办理」（检查任务写「本次未能检查」）；只有 `status` 且查询失败时写「查询失败：`reason`」。
+- **证件状态**：沿用 jjz 输出的状态原文，例如「审核通过(待生效)」。每类证优先列审核中或待生效的记录，同等条件下取起始日期最新的一条。核对本次提交时只匹配同类型、同生效日的记录；没有记录时写「无记录」，日期写「—」；`status` 查询失败、拿不到记录时写「未查询到」，不得覆盖已返回的提交结论。刚提交、查询里还没有新记录时，左列按提交结果写「已受理」「审核中」或「审核通过」，日期写「`MM-DD` 起」。
+- **办理结果**：「中文结果 · jjz 的 `reason`」，去掉末尾的「；本次只预览」和句号。`run` 返回 `wait` 但实际已有新证时，按新证写：待生效写「已通过 · 新证待生效」，审核中写「审核中 · 等待审批结果」。
 - **本次提交**：提交过写「已提交 · 结果 · `attempt` 前 12 位」；没提交写「未提交 · 原因」（提交开关未开、无需提交、已有申请、已被拦下）；检查任务固定写「未提交（只检查）」。
 - **可办状态**：写「外 可办 · 内 不可办」，不写 `true`/`false`。
 - **六环内剩余**：写「`N` 次」，没有数据时写「—」。
@@ -83,11 +91,12 @@ lark-cli im +messages-send --as bot --user-id "$FEISHU_OWNER_OPEN_ID" --msg-type
   - 已通过、审核中：「请到北京交警 App 确认办理结果，出行前以 App 显示为准。」
   - 无需办理：直接写原因，例如「六环内证仍有效，暂不切换六环外证。」
   - 待提交（办理任务）：「已可办理，提交开关未开，请本人决定是否办理。」
-  - 待提交（检查任务）：「办理任务未提交成功，现在仍可办理，请本人决定是否办理。」
+  - 待提交（检查任务）：「本次仅检查，请本人决定是否办理。」
   - 需核对：「已被拦下：`reason`，请到 App 核对。」
   - 结果不明：「提交结果不明，请到 App 核实是否已有申请，切勿重复提交。」
   - 被拒绝：「服务端拒绝了申请，请到 App 查看原因。」
   - 凭证失效：「凭证已失效，请在终端运行 auth-set --login 重新登录。」
+  - 查询失败：「未能查询证件状态：`reason`，请稍后重试或到 App 查看。」
   - 其他错误：「程序出错：`reason`，请到 App 核对办理情况。」
 - 不写「需要你做的」加一长串操作说明，不加 emoji，不加分割线或额外标题。
 
